@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import subprocess
+import tarfile
 import tomllib
 from pathlib import Path
 
@@ -49,6 +50,13 @@ def _cargo_metadata(executable: Path) -> tuple[str, str]:
         (cargo_home / "registry/src").glob(f"*/nullgeo-cli-{version}/.cargo_vcs_info.json")
     )
     revisions = {json.loads(path.read_text())["git"]["sha1"] for path in metadata_files}
+    if not revisions:
+        member = f"nullgeo-cli-{version}/.cargo_vcs_info.json"
+        for archive in (cargo_home / "registry/cache").glob(f"*/nullgeo-cli-{version}.crate"):
+            with tarfile.open(archive, "r:gz") as tar:
+                extracted = tar.extractfile(member)
+                if extracted is not None:
+                    revisions.add(json.loads(extracted.read().decode())["git"]["sha1"])
     if len(revisions) != 1:
         raise ValueError("Nullgeo source metadata is missing or inconsistent; set NULLGEO_REPO")
     return version, revisions.pop()
