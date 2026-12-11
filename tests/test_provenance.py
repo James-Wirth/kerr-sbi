@@ -1,6 +1,8 @@
 import hashlib
+import io
 import json
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -100,3 +102,21 @@ def test_repository_provenance_records_version_commit_and_local_changes(
     assert result["source_commit"] == "b" * 40
     assert result["version"] == "0.2.0"
     assert result["source_worktree_dirty"] is dirty
+
+
+def test_cargo_provenance_reads_cached_crate_archive(
+    installed_nullgeo: Path, cfg: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cache_home = tmp_path / "cache_only_cargo"
+    archive = cache_home / "registry/cache/index/nullgeo-cli-0.2.0.crate"
+    archive.parent.mkdir(parents=True)
+    payload = json.dumps({"git": {"sha1": "c" * 40}}).encode()
+    with tarfile.open(archive, "w:gz") as tar:
+        info = tarfile.TarInfo("nullgeo-cli-0.2.0/.cargo_vcs_info.json")
+        info.size = len(payload)
+        tar.addfile(info, io.BytesIO(payload))
+    monkeypatch.setenv("CARGO_HOME", str(cache_home))
+    result = simulator_provenance(cfg)
+    assert result["version"] == "0.2.0"
+    assert result["source_commit"] == "c" * 40
+    assert result["source_worktree_dirty"] is False
