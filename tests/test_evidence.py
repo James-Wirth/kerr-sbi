@@ -3,7 +3,12 @@ from pathlib import Path
 
 import pytest
 
-from kerr_sbi.evidence import check_claims, resolve_pointer
+from kerr_sbi.evidence import (
+    check_claims,
+    check_document_citations,
+    extract_citations,
+    resolve_pointer,
+)
 from kerr_sbi.persistence import file_sha256
 
 
@@ -65,3 +70,13 @@ def test_claim_checks_report_passes_failures_and_errors(tmp_path: Path) -> None:
     assert not check_claims(tmp_path, [claims[5]])[0]["passed"]
     with pytest.raises(ValueError, match="unique"):
         check_claims(tmp_path, [claims[0], claims[0]])
+
+
+def test_document_citation_checking() -> None:
+    text = (
+        "Known [alpha-1, beta_2] and markdown [link](file.md) plus missing [gamma-3]. "
+        "Ignore numeric [123] or non-id [Title Case]."
+    )
+    assert extract_citations(text) == ["123", "alpha-1", "beta_2", "gamma-3"]
+    claims = [{"id": "alpha-1"}, {"id": "beta_2"}, {"id": "123"}]
+    assert check_document_citations(text, claims) == ["gamma-3"]

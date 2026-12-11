@@ -1,12 +1,14 @@
 import json
 import math
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from kerr_sbi.persistence import file_sha256
 
 CHECKS = ("equals", "approx", "length", "count_true", "absent", "sha256")
+CITATION_PATTERN = re.compile(r"\[([a-z0-9_:-]+(?:\s*,\s*[a-z0-9_:-]+)*)\](?!\()")
 
 
 def resolve_pointer(document: Any, pointer: str) -> Any:
@@ -79,3 +81,18 @@ def check_claims(root: Path, claims: list[Mapping[str, Any]]) -> list[dict[str, 
         except (OSError, KeyError, IndexError, ValueError, TypeError) as exc:
             results.append({"id": claim["id"], "passed": False, "error": repr(exc)})
     return results
+
+
+def extract_citations(text: str) -> list[str]:
+    found: set[str] = set()
+    for match in CITATION_PATTERN.finditer(text):
+        for token in match.group(1).split(","):
+            identifier = token.strip()
+            if identifier:
+                found.add(identifier)
+    return sorted(found)
+
+
+def check_document_citations(text: str, claims: Sequence[Mapping[str, Any]]) -> list[str]:
+    known = {claim["id"] for claim in claims}
+    return [identifier for identifier in extract_citations(text) if identifier not in known]
