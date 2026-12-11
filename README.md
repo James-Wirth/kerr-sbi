@@ -20,7 +20,7 @@ Trained on 1,800 images and evaluated on 1,000 held-out observations, the pilot 
 
 ### Exact-likelihood comparison
 
-Because the renderer is deterministic and pixel noise is Gaussian, the likelihood is explicit. Numerically certified reference posteriors across 18 observations confirm the network captures posterior geometry and prior truncation, while exposing seed-to-seed variance and repeatable discrepancies across training seeds.
+Because the renderer is deterministic and pixel noise is Gaussian, the likelihood is explicit. Numerically certified reference posteriors across 18 observations confirm the network captures posterior geometry and prior truncation, while exposing seed-to-seed variance and repeatable discrepancies across training seeds. Three of the 18 cases are shown below: NPE samples (orange) against the exact 50% and 90% highest-posterior-density contours (navy), with the true parameters starred.
 
 <p align="center">
   <img src="assets/research/reference-posteriors.png" alt="Neural posterior samples against exact-likelihood 50% and 90% HPD contours" width="800">
@@ -52,6 +52,7 @@ cargo install nullgeo-cli --version 0.2.0 --locked --root .tools/nullgeo
 export NULLGEO_BIN="$PWD/.tools/nullgeo/bin/nullgeo"
 uv run python scripts/run_pilot.py --dataset pilot_v1 --run pilot_01
 uv run pytest -m 'not slow'
+uv run python scripts/generate_figures.py
 ```
 
 Additional workflows and study configs live in `scripts/` (see `--help`) and `configs/`.
