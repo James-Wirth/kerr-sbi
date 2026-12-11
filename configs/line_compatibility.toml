@@ -1,0 +1,35 @@
+new_render_budget = 2
+render_timeout_seconds = 30
+max_seconds = 600
+storage_budget_bytes = 80000000
+map_spins = [0.0, 0.9]
+map_inclination_deg = 60.0
+map_distance = 4000.0
+map_width = 64
+map_supersample = 1
+quadrature_sources = ["a0.9_i60_base", "a0.9_i60_n7", "a0.9_i60_n9", "a0.9_i60_tight", "a0.9_i60_R2000"]
+sampling_relative_flux_max = 0.02
+outside_fraction_max = 1e-10
+map_energy_absolute_tolerance = 1e-10
+map_radius_absolute_tolerance = 1e-6
+partition_relative_tolerance = 1e-12
+
+[sampling_check]
+total_variation = 0.02
+cdf_max = 0.005
+centroid_difference_keV = 0.01
+
+[comparison]
+total_variation = 0.02
+cdf_max = 0.01
+centroid_difference_keV = 0.02
+
+[tolerance_check]
+total_variation = 0.0001
+cdf_max = 0.0001
+centroid_difference_keV = 0.0001
+
+[distance_check]
+total_variation = 0.01
+cdf_max = 0.003
+centroid_difference_keV = 0.01
