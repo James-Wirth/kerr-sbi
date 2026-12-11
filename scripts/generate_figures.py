@@ -5,56 +5,93 @@ from pathlib import Path
 import matplotlib
 
 matplotlib.use("Agg")
-import matplotlib.patheffects as pe
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.axes import Axes
+from matplotlib.colors import BoundaryNorm, LinearSegmentedColormap
+from matplotlib.gridspec import GridSpec
 from matplotlib.lines import Line2D
+from matplotlib.ticker import MaxNLocator
 from scipy.interpolate import RegularGridInterpolator
+from scipy.ndimage import gaussian_filter
 from scipy.stats import spearmanr
 
 from kerr_sbi.study import PROJECT_ROOT
 
 ROOT = PROJECT_ROOT
 SIGMA_N = 20.0
-C_LO = float(np.cos(np.radians(80.0)))
-C_HI = float(np.cos(np.radians(5.0)))
+A_MAX = 0.98
+I_LO, I_HI = 5.0, 80.0
+C_LO = float(np.cos(np.radians(I_HI)))
+C_HI = float(np.cos(np.radians(I_LO)))
+CAMERA_R = 85.0
+FOV_DEG = 22.0
+IMAGE_PX = 64
+REFERENCE_SHOWCASE = (14, 7, 5)
+FIG_WIDTH = 7.2
 
-BLUE = "#1d63dc"
-BLUE_LIGHT = "#5b93f0"
-ORANGE = "#e8682c"
-SLATE = "#cfd5df"
-INK = "#1f2430"
-MUTED = "#596273"
-GRID = "#e5e8ef"
+INK = "#1D1D1F"
+SOFT_INK = "#4A4A4F"
+MUTED = "#86868B"
+HAIRLINE = "#C7C7CC"
+FAINT = "#ECECEF"
+NPE = "#D2693C"
+EXACT = "#26406E"
+PRIOR = "#A1A1A6"
+
+SEQUENTIAL = LinearSegmentedColormap.from_list(
+    "kerr_sequential",
+    ["#E8F0ED", "#D0E3DC", "#A6CCC2", "#6DAAA0", "#3E8580", "#1E5F62", "#0D3B42"],
+)
 
 
 def configure_style() -> None:
     plt.rcParams.update(
         {
             "font.family": "sans-serif",
-            "font.sans-serif": ["DejaVu Sans", "Helvetica Neue", "Arial"],
-            "mathtext.fontset": "dejavusans",
-            "font.size": 9.5,
-            "axes.titlesize": 10.5,
+            "font.sans-serif": ["Helvetica Neue", "Helvetica", "Arial", "DejaVu Sans"],
+            "mathtext.fontset": "custom",
+            "mathtext.rm": "Helvetica Neue",
+            "mathtext.it": "Helvetica Neue:italic",
+            "mathtext.bf": "Helvetica Neue:bold",
+            "mathtext.sf": "Helvetica Neue",
+            "mathtext.cal": "Helvetica Neue:italic",
+            "font.size": 7.0,
+            "axes.titlesize": 7.5,
             "axes.titleweight": "normal",
-            "axes.labelsize": 9.5,
+            "axes.titlepad": 5.0,
+            "axes.labelsize": 7.0,
+            "axes.labelpad": 3.0,
             "axes.labelcolor": INK,
-            "axes.edgecolor": "#4b5262",
-            "axes.linewidth": 0.8,
+            "axes.edgecolor": SOFT_INK,
+            "axes.linewidth": 0.5,
             "axes.spines.top": False,
             "axes.spines.right": False,
-            "xtick.color": INK,
-            "ytick.color": INK,
-            "xtick.labelsize": 8.5,
-            "ytick.labelsize": 8.5,
-            "xtick.major.width": 0.75,
-            "ytick.major.width": 0.75,
-            "legend.fontsize": 8.5,
+            "axes.grid": False,
+            "xtick.color": SOFT_INK,
+            "ytick.color": SOFT_INK,
+            "xtick.labelcolor": INK,
+            "ytick.labelcolor": INK,
+            "xtick.labelsize": 6.5,
+            "ytick.labelsize": 6.5,
+            "xtick.major.width": 0.5,
+            "ytick.major.width": 0.5,
+            "xtick.major.size": 2.5,
+            "ytick.major.size": 2.5,
+            "xtick.major.pad": 2.0,
+            "ytick.major.pad": 2.0,
+            "xtick.direction": "out",
+            "ytick.direction": "out",
+            "lines.solid_capstyle": "round",
+            "legend.fontsize": 6.5,
+            "legend.frameon": False,
+            "legend.handlelength": 1.6,
+            "legend.handletextpad": 0.5,
             "figure.facecolor": "white",
             "axes.facecolor": "white",
             "savefig.facecolor": "white",
             "savefig.bbox": "tight",
-            "savefig.pad_inches": 0.12,
+            "savefig.pad_inches": 0.04,
         }
     )
 
@@ -66,64 +103,183 @@ def save_figure(fig: plt.Figure, out_dir: Path, stem: str, dpi: int, pdf: bool) 
     plt.close(fig)
 
 
-def cell_edges(centers: np.ndarray, lower: float, upper: float) -> np.ndarray:
-    mids = 0.5 * (centers[:-1] + centers[1:])
-    return np.concatenate(([lower], mids, [upper]))
+def panel_label(
+    ax: Axes, letter: str, x: float = -0.02, y: float = 1.0, offset: float = 5.0
+) -> None:
+    ax.annotate(
+        letter,
+        xy=(x, y),
+        xycoords="axes fraction",
+        xytext=(0.0, offset),
+        textcoords="offset points",
+        fontsize=9.0,
+        fontweight="bold",
+        color=INK,
+        ha="right",
+        va="baseline",
+    )
+
+
+def panel_title(ax: Axes, text: str) -> None:
+    ax.set_title(text, loc="left", color=INK, x=0.0)
 
 
 def hpd_levels(mass: np.ndarray, levels: list[float]) -> list[float]:
     flat = np.sort(mass.ravel())[::-1]
-    cum = np.cumsum(flat)
+    cum = np.cumsum(flat) / flat.sum()
     return sorted(
         float(flat[min(int(np.searchsorted(cum, level)), len(flat) - 1)]) for level in levels
     )
+
+
+def binned_quantiles(
+    x: np.ndarray, y: np.ndarray, edges: np.ndarray, levels: list[float], minimum: int = 15
+) -> tuple[np.ndarray, np.ndarray]:
+    centers, rows = [], []
+    for lo, hi in zip(edges[:-1], edges[1:], strict=True):
+        sel = (x >= lo) & (x < hi)
+        if sel.sum() >= minimum:
+            centers.append(float(np.median(x[sel])))
+            rows.append(np.quantile(y[sel], levels))
+    return np.asarray(centers), np.asarray(rows).T
+
+
+def quantile_bands(ax: Axes, x: np.ndarray, y: np.ndarray, edges: np.ndarray) -> None:
+    centers, (q05, q16, q84, q95) = binned_quantiles(x, y, edges, [0.05, 0.16, 0.84, 0.95])
+    ax.fill_between(centers, q05, q95, color=INK, alpha=0.06, lw=0, zorder=0.5)
+    ax.fill_between(centers, q16, q84, color=INK, alpha=0.09, lw=0, zorder=0.6)
+
+
+def showcase_cases(summary: dict) -> list[int]:
+    return sorted(REFERENCE_SHOWCASE, key=lambda k: summary["cases"][k]["truth"][1])
+
+
+def degree_label(value: float) -> str:
+    return f"{value:.0f}°"
 
 
 def render_synthetic_observations(
     crb: dict[str, np.ndarray], out_dir: Path, dpi: int, pdf: bool
 ) -> None:
     spins, incls = crb["spins"], crb["inclinations_deg"]
-    rng = np.random.default_rng(7)
     picks = [(0, 1), (7, 1), (0, 7), (7, 7)]
+    rng = np.random.default_rng(7)
     cleans = [crb["centers"][ia, ii] for ia, ii in picks]
     noisies = [img + SIGMA_N * rng.standard_normal(img.shape) for img in cleans]
-    clean_vmax = max(float(np.arcsinh(img / 0.55).max()) for img in cleans)
+    stretch = 0.5
+    clean_vmax = max(float(np.arcsinh(img / stretch).max()) for img in cleans)
 
-    fig, axes = plt.subplots(2, 4, figsize=(9.6, 5.05), constrained_layout=True)
-    for col, ((ia, ii), clean, noisy) in enumerate(zip(picks, cleans, noisies, strict=True)):
-        clean_img = np.arcsinh(clean / 0.55)
-        noisy_img = np.arcsinh(noisy / SIGMA_N)
-
-        ax0 = axes[0, col]
-        ax0.imshow(
-            clean_img,
-            cmap="inferno",
-            interpolation="nearest",
+    fig = plt.figure(figsize=(FIG_WIDTH, 3.8))
+    gs = GridSpec(
+        2,
+        6,
+        figure=fig,
+        width_ratios=[1.0, 1.0, 0.09, 1.0, 1.0, 0.07],
+        wspace=0.05,
+        hspace=0.045,
+        left=0.085,
+        right=0.925,
+        top=0.82,
+        bottom=0.02,
+    )
+    columns = [0, 1, 3, 4]
+    top_axes, bottom_axes = [], []
+    clean_image = noisy_image = None
+    for col, clean, noisy in zip(columns, cleans, noisies, strict=True):
+        ax_top = fig.add_subplot(gs[0, col])
+        ax_bottom = fig.add_subplot(gs[1, col])
+        clean_image = ax_top.imshow(
+            np.arcsinh(clean / stretch),
+            cmap="magma",
             vmin=0.0,
             vmax=clean_vmax,
-        )
-        ax0.set_title(rf"$a = {spins[ia]:.2f},\; i = {incls[ii]:.0f}$°", pad=7, color=INK)
-
-        ax1 = axes[1, col]
-        ax1.imshow(
-            noisy_img,
-            cmap="gray",
             interpolation="nearest",
-            vmin=-2.4,
-            vmax=2.4,
         )
-
-        for ax in (ax0, ax1):
+        noisy_image = ax_bottom.imshow(
+            noisy / SIGMA_N, cmap="Greys_r", vmin=-2.5, vmax=2.5, interpolation="nearest"
+        )
+        for ax in (ax_top, ax_bottom):
             ax.set_xticks([])
             ax.set_yticks([])
             for spine in ax.spines.values():
-                spine.set_visible(True)
-                spine.set_edgecolor("#2c3240")
-                spine.set_linewidth(0.8)
+                spine.set_visible(False)
+        top_axes.append(ax_top)
+        bottom_axes.append(ax_bottom)
 
-    axes[0, 0].set_ylabel("Noiseless image\n(asinh stretch)", labelpad=8)
-    axes[1, 0].set_ylabel("Noisy observation\n" + r"($\sigma_n = 20$)", labelpad=8)
+    for ax, (ia, _) in zip(top_axes, picks, strict=True):
+        ax.set_title(rf"$a$ = {spins[ia]:.2f}", color=INK, pad=4)
+
+    fov_m = 2.0 * CAMERA_R * np.tan(np.radians(0.5 * FOV_DEG))
+    bar_px = 10.0 / fov_m * IMAGE_PX
+    top_axes[0].plot([4.0, 4.0 + bar_px], [59.0, 59.0], color="white", lw=1.2)
+    top_axes[0].text(
+        4.0 + 0.5 * bar_px, 57.0, r"10 $M$", color="white", fontsize=6.5, ha="center", va="bottom"
+    )
+    for ax, label in (
+        (top_axes[0], "Noiseless\nimage $x$"),
+        (bottom_axes[0], "Observation\n" + r"$x_{\mathrm{obs}}$, $\sigma_n$ = 20"),
+    ):
+        ax.text(
+            -0.08,
+            0.5,
+            label,
+            transform=ax.transAxes,
+            rotation=90,
+            ha="right",
+            va="center",
+            fontsize=7.0,
+            color=INK,
+            linespacing=1.3,
+        )
+
+    for (left, right), (_, ii) in (((0, 1), picks[0]), ((2, 3), picks[2])):
+        b0 = top_axes[left].get_position()
+        b1 = top_axes[right].get_position()
+        y_line = b0.y1 + 0.075
+        fig.add_artist(
+            Line2D(
+                [b0.x0, b1.x1],
+                [y_line, y_line],
+                transform=fig.transFigure,
+                color=HAIRLINE,
+                lw=0.6,
+            )
+        )
+        view = "near face-on" if incls[ii] < 45 else "near edge-on"
+        fig.text(
+            0.5 * (b0.x0 + b1.x1),
+            y_line + 0.012,
+            rf"$i$ = {degree_label(incls[ii])}  ({view})",
+            ha="center",
+            va="bottom",
+            fontsize=7.5,
+            color=INK,
+        )
+
+    for row, image, label, ticks in (
+        (0, clean_image, r"asinh$(x\,/\,0.5)$", [0, 2, 4]),
+        (1, noisy_image, r"$x_{\mathrm{obs}}\,/\,\sigma_n$", [-2, 0, 2]),
+    ):
+        host = gs[row, 5].subgridspec(3, 1, height_ratios=[0.12, 0.76, 0.12])
+        cax = fig.add_subplot(host[1])
+        cbar = fig.colorbar(image, cax=cax, ticks=ticks)
+        cbar.outline.set_visible(False)
+        cbar.ax.tick_params(labelsize=6.0, length=2.0, width=0.4, color=SOFT_INK)
+        cbar.set_label(label, fontsize=6.5, color=INK, labelpad=3)
+
     save_figure(fig, out_dir, "synthetic-observations", dpi, pdf)
+
+
+def smooth_field(
+    spins: np.ndarray, incls: np.ndarray, values: np.ndarray, log: bool, resolution: int = 240
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    field = np.log(values) if log else values
+    interp = RegularGridInterpolator((spins, incls), field, method="cubic")
+    fine_a = np.linspace(spins[0], spins[-1], resolution)
+    fine_i = np.linspace(incls[0], incls[-1], resolution)
+    mesh_a, mesh_i = np.meshgrid(fine_a, fine_i, indexing="ij")
+    out = interp(np.stack([mesh_a.ravel(), mesh_i.ravel()], axis=-1)).reshape(mesh_a.shape)
+    return fine_a, fine_i, np.exp(out) if log else out
 
 
 def render_fisher_information(
@@ -135,54 +291,99 @@ def render_fisher_information(
     conditional = crb["conditional_std"][0] * scale
     ratio = marginal[..., 0] / conditional[..., 0]
 
-    x_edges = cell_edges(incls, 5.0, 80.0)
-    y_edges = cell_edges(spins, 0.0, 0.98)
-
-    fig, axes = plt.subplots(1, 3, figsize=(11.4, 3.55), constrained_layout=True)
     panels = [
-        (marginal[..., 0], r"(a) Spin CRB $\sigma_a^{\mathrm{CRB}}$", "viridis_r", None, None),
+        (
+            marginal[..., 0],
+            True,
+            [0.01, 0.02, 0.03, 0.05, 0.07, 0.1, 0.15, 0.2, 0.3],
+            [0.02, 0.05, 0.1, 0.2],
+            "Spin precision",
+            r"$\sigma_a^{\mathrm{CRB}}$",
+            "{:.2f}",
+            True,
+        ),
         (
             marginal[..., 1],
-            r"(b) Inclination CRB $\sigma_i^{\mathrm{CRB}}$ (deg)",
-            "viridis_r",
-            None,
-            None,
+            True,
+            [2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0],
+            [3.0, 5.0, 8.0, 12.0],
+            "Inclination precision",
+            r"$\sigma_i^{\mathrm{CRB}}$ (deg)",
+            "{:.0f}°",
+            True,
         ),
         (
             ratio,
-            r"(c) Spin degeneracy (joint / known-$i$)",
-            "PuBu",
-            1.0,
-            float(np.ceil(ratio.max() * 100) / 100),
+            False,
+            [1.0, 1.04, 1.08, 1.12, 1.16],
+            [1.04, 1.08, 1.12],
+            "Spin–inclination coupling",
+            r"$\sigma_a^{\mathrm{joint}}\,/\,\sigma_a^{\mathrm{known}\ i}$",
+            "{:.2f}",
+            False,
         ),
     ]
-    for ax, (values, title, cmap, vmin, vmax) in zip(axes, panels, strict=True):
-        mesh = ax.pcolormesh(
-            x_edges,
-            y_edges,
-            values,
-            cmap=cmap,
-            vmin=vmin,
-            vmax=vmax,
-            edgecolors="white",
-            linewidth=0.45,
-        )
-        ax.set_title(title, pad=8)
-        ax.set_xlabel("Inclination (deg)")
-        ax.set_xlim(5.0, 80.0)
-        ax.set_ylim(0.0, 0.98)
-        ax.set_xticks([10, 25, 40, 55, 70])
-        ax.set_yticks([0.0, 0.25, 0.5, 0.75, 0.98])
-        ax.set_yticklabels(["0.00", "0.25", "0.50", "0.75", "0.98"])
+
+    fig = plt.figure(figsize=(FIG_WIDTH, 2.85))
+    gs = GridSpec(
+        2,
+        3,
+        figure=fig,
+        height_ratios=[0.04, 1.0],
+        hspace=0.1,
+        wspace=0.26,
+        left=0.07,
+        right=0.985,
+        top=0.84,
+        bottom=0.12,
+    )
+    for idx, (values, log, bounds, line_levels, title, clabel, fmt, reverse) in enumerate(panels):
+        ax = fig.add_subplot(gs[1, idx])
+        cax = fig.add_subplot(gs[0, idx])
+        fa, fi, field = smooth_field(spins, incls, values, log)
+        field = np.clip(field, bounds[0], bounds[-1])
+        cmap = SEQUENTIAL.reversed() if reverse else SEQUENTIAL
+        norm = BoundaryNorm(bounds, cmap.N)
+        filled = ax.contourf(fi, fa, field, levels=bounds, cmap=cmap, norm=norm)
+        ax.contour(fi, fa, field, levels=line_levels, colors=["white"], linewidths=0.5, alpha=0.8)
+        ax.set_xlim(incls[0], incls[-1])
+        ax.set_ylim(spins[0], spins[-1])
+        ax.set_xticks([10, 30, 50, 70])
+        ax.set_xticklabels([degree_label(v) for v in (10, 30, 50, 70)])
+        ax.set_yticks([0.2, 0.4, 0.6, 0.8])
+        ax.set_xlabel(r"Inclination $i$")
+        if idx == 0:
+            ax.set_ylabel(r"Spin $a$")
         for spine in ax.spines.values():
-            spine.set_visible(True)
-            spine.set_edgecolor("#4b5262")
-            spine.set_linewidth(0.8)
-        cbar = fig.colorbar(mesh, ax=ax, shrink=0.92, pad=0.03, aspect=18)
-        cbar.outline.set_linewidth(0.6)
-        cbar.outline.set_edgecolor("#4b5262")
-        cbar.ax.tick_params(labelsize=8)
-    axes[0].set_ylabel(r"Spin $a$")
+            spine.set_visible(False)
+        ax.tick_params(length=0)
+
+        cbar = fig.colorbar(filled, cax=cax, orientation="horizontal", ticks=line_levels)
+        cbar.outline.set_visible(False)
+        cbar.ax.xaxis.set_ticks_position("top")
+        cbar.ax.set_xticklabels([fmt.format(v) for v in line_levels])
+        cbar.ax.tick_params(labelsize=6.0, length=1.8, width=0.4, pad=1.5)
+        title_text = cax.text(
+            0.0,
+            4.6,
+            title + "   ",
+            transform=cax.transAxes,
+            ha="left",
+            va="baseline",
+            fontsize=7.5,
+            color=INK,
+        )
+        cax.annotate(
+            clabel,
+            xycoords=title_text,
+            xy=(1.0, 0.0),
+            ha="left",
+            va="bottom",
+            fontsize=7.0,
+            color=SOFT_INK,
+        )
+        panel_label(cax, "abc"[idx], x=-0.04, y=4.6, offset=0.0)
+
     save_figure(fig, out_dir, "fisher-information", dpi, pdf)
 
 
@@ -199,15 +400,16 @@ def render_neural_posterior(
     lo, hi = np.quantile(draws, [0.05, 0.95], axis=0)
     covered = (truth >= lo) & (truth <= hi)
     spin_rmse = float(np.sqrt(np.mean((mean[:, 0] - truth[:, 0]) ** 2)))
+    prior_mean = 0.5 * A_MAX
 
     bins = [5, 30, 45, 65, 80]
-    labels, rmse_bin, prior_rmse, cov_bin = [], [], [], []
+    labels, npe_rmse, prior_rmse, coverage = [], [], [], []
     for b0, b1 in zip(bins[:-1], bins[1:], strict=True):
         sel = (truth[:, 1] >= b0) & (truth[:, 1] < b1)
         labels.append(f"{b0}–{b1}°")
-        rmse_bin.append(float(np.sqrt(np.mean((mean[sel, 0] - truth[sel, 0]) ** 2))))
-        prior_rmse.append(float(np.sqrt(np.mean((0.49 - truth[sel, 0]) ** 2))))
-        cov_bin.append(float(covered[sel, 0].mean()))
+        npe_rmse.append(float(np.sqrt(np.mean((mean[sel, 0] - truth[sel, 0]) ** 2))))
+        prior_rmse.append(float(np.sqrt(np.mean((prior_mean - truth[sel, 0]) ** 2))))
+        coverage.append(float(covered[sel, 0].mean()))
 
     interp_a = RegularGridInterpolator((spins, incls), marginal[..., 0])
     inside = (
@@ -219,256 +421,301 @@ def render_neural_posterior(
     fisher_a = interp_a(truth[inside])
     npe_a = std[inside, 0]
     rho = float(spearmanr(npe_a, fisher_a).statistic)
+    median_ratio = float(np.median(npe_a / fisher_a))
 
-    fig, axes = plt.subplots(
-        1,
-        3,
-        figsize=(12.2, 3.75),
-        constrained_layout=True,
-        gridspec_kw={"width_ratios": [1.14, 1.0, 1.0]},
-    )
+    fig = plt.figure(figsize=(FIG_WIDTH, 2.55))
+    gs = GridSpec(1, 3, figure=fig, wspace=0.42, left=0.065, right=0.985, top=0.86, bottom=0.17)
 
-    ax = axes[0]
-    ax.grid(True, color=GRID, linewidth=0.7, linestyle="-", zorder=0)
-    ax.plot([0, 0.98], [0, 0.98], color="#6f7787", lw=1.1, ls="--", zorder=1)
-    sc = ax.scatter(
+    ax = fig.add_subplot(gs[0, 0])
+    ax.plot([0, A_MAX], [0, A_MAX], color=MUTED, lw=0.9, ls=(0, (4, 2)), zorder=3)
+    ax.scatter(
         truth[:, 0],
         mean[:, 0],
-        c=truth[:, 1],
-        s=11,
-        cmap="viridis",
-        alpha=0.82,
-        edgecolors="none",
+        s=3.0,
+        color=NPE,
+        alpha=0.35,
+        linewidths=0,
         zorder=2,
         rasterized=True,
     )
-    ax.set_xlim(-0.02, 1.0)
-    ax.set_ylim(-0.02, 1.0)
-    ax.set_aspect("equal", adjustable="box")
-    ax.set_xticks([0.0, 0.25, 0.5, 0.75, 0.98])
-    ax.set_xticklabels(["0.00", "0.25", "0.50", "0.75", "0.98"])
-    ax.set_yticks([0.0, 0.25, 0.5, 0.75, 0.98])
-    ax.set_yticklabels(["0.00", "0.25", "0.50", "0.75", "0.98"])
+    quantile_bands(ax, truth[:, 0], mean[:, 0], np.linspace(0, A_MAX, 11))
+    ax.set_xlim(0, A_MAX)
+    ax.set_ylim(0, A_MAX)
+    ax.set_box_aspect(1)
+    ticks = [0.0, 0.25, 0.5, 0.75]
+    ax.set_xticks(ticks)
+    ax.set_yticks(ticks)
     ax.set_xlabel(r"True spin $a$")
-    ax.set_ylabel(r"NPE posterior mean $\hat{a}$")
-    ax.set_title("(a) Spin recovery", pad=8)
+    ax.set_ylabel(r"Posterior mean $\hat{a}$")
     ax.text(
         0.04,
-        0.93,
-        f"RMSE = {spin_rmse:.2f}\n$n$ = {len(truth):,}",
+        0.97,
+        f"RMSE {spin_rmse:.2f}\n$n$ = {len(truth):,}",
         transform=ax.transAxes,
-        va="top",
         ha="left",
-        fontsize=8.0,
-        color=INK,
-        bbox=dict(boxstyle="round,pad=0.3", facecolor="white", edgecolor="#d5dae3", alpha=0.92),
+        va="top",
+        fontsize=6.3,
+        color=SOFT_INK,
+        linespacing=1.35,
     )
-    cbar = fig.colorbar(sc, ax=ax, shrink=0.88, pad=0.03, aspect=20)
-    cbar.set_label("Inclination (deg)", fontsize=8.5)
-    cbar.outline.set_linewidth(0.6)
-    cbar.outline.set_edgecolor("#4b5262")
-    cbar.ax.tick_params(labelsize=8)
+    panel_title(ax, "Spin recovery")
+    panel_label(ax, "a", x=-0.2, y=1.0)
 
-    ax = axes[1]
-    ax.grid(True, axis="y", color=GRID, linewidth=0.7, zorder=0)
-    x = np.arange(len(labels))
-    width = 0.36
-    ax.bar(
-        x - width / 2 - 0.015,
-        prior_rmse,
-        width,
-        color=SLATE,
-        edgecolor="#adb5c4",
-        linewidth=0.6,
-        label="Prior mean",
-        zorder=2,
-    )
-    ax.bar(
-        x + width / 2 + 0.015,
-        rmse_bin,
-        width,
-        color=BLUE,
-        edgecolor="#154fb3",
-        linewidth=0.6,
-        label="NPE",
-        zorder=2,
-    )
-    for xi, (val, cov) in enumerate(zip(rmse_bin, cov_bin, strict=True)):
+    ax = fig.add_subplot(gs[0, 1])
+    positions = np.arange(len(labels))
+    for x, prior, npe_value, cov in zip(positions, prior_rmse, npe_rmse, coverage, strict=True):
+        ax.plot([x, x], [npe_value, prior], color=HAIRLINE, lw=1.2, zorder=1)
         ax.text(
-            xi + width / 2 + 0.015,
-            val + 0.009,
+            x + 0.14,
+            npe_value,
             f"{100 * cov:.0f}%",
-            ha="center",
-            va="bottom",
-            fontsize=8.0,
-            color=INK,
+            fontsize=6.0,
+            color=SOFT_INK,
+            ha="left",
+            va="center",
         )
-    ax.set_xticks(x, labels)
-    ax.set_ylim(0.0, 0.385)
+    ax.scatter(
+        positions, prior_rmse, s=22, facecolor="white", edgecolor=PRIOR, linewidth=0.9, zorder=3
+    )
+    ax.scatter(positions, npe_rmse, s=22, color=NPE, linewidth=0, zorder=3)
+    ax.set_xticks(positions, labels)
+    ax.set_xlim(-0.45, len(labels) - 0.35)
+    ax.set_ylim(0.0, 0.34)
     ax.set_yticks([0.0, 0.1, 0.2, 0.3])
-    ax.set_xlabel("True inclination bin")
+    ax.set_xlabel(r"True inclination $i$")
     ax.set_ylabel("Spin RMSE")
-    ax.set_title("(b) Spin error by inclination\n(bar labels: 90% interval coverage)", pad=8)
-    ax.legend(frameon=False, loc="upper right", ncol=2, handlelength=1.4, columnspacing=1.0)
+    ax.legend(
+        handles=[
+            Line2D(
+                [0],
+                [0],
+                marker="o",
+                lw=0,
+                markersize=4.2,
+                markerfacecolor="white",
+                markeredgecolor=PRIOR,
+                markeredgewidth=0.9,
+                label="Prior mean",
+            ),
+            Line2D(
+                [0],
+                [0],
+                marker="o",
+                lw=0,
+                markersize=4.2,
+                color=NPE,
+                label="NPE  (label: 90% coverage)",
+            ),
+        ],
+        loc="lower left",
+        handletextpad=0.2,
+        borderaxespad=0.1,
+        labelspacing=0.5,
+    )
+    ax.set_box_aspect(1)
+    panel_title(ax, "Error falls with inclination")
+    panel_label(ax, "b", x=-0.2, y=1.0)
 
-    ax = axes[2]
-    ax.grid(True, color=GRID, linewidth=0.7, zorder=0)
-    ax.plot([0, 0.3], [0, 0.3], color="#6f7787", lw=1.1, ls="--", zorder=1, label="1:1")
-    ax.plot([0, 0.3], [0, 0.21], color="#a9b1bf", lw=0.9, ls=":", zorder=1, label="0.7× Fisher")
+    ax = fig.add_subplot(gs[0, 2])
+    limit = 0.3
+    ax.plot([0, limit], [0, limit], color=MUTED, lw=0.9, ls=(0, (4, 2)), zorder=3)
     ax.scatter(
         fisher_a,
         npe_a,
-        s=11,
-        color=BLUE,
-        alpha=0.45,
-        edgecolors="none",
+        s=3.0,
+        color=NPE,
+        alpha=0.35,
+        linewidths=0,
         zorder=2,
         rasterized=True,
     )
-    ax.set_xlim(0.0, 0.30)
-    ax.set_ylim(0.0, 0.30)
-    ax.set_aspect("equal", adjustable="box")
+    quantile_bands(ax, fisher_a, npe_a, np.linspace(0.01, 0.25, 11))
+    ax.set_xlim(0, limit)
+    ax.set_ylim(0, limit)
+    ax.set_box_aspect(1)
     ax.set_xticks([0.0, 0.1, 0.2, 0.3])
     ax.set_yticks([0.0, 0.1, 0.2, 0.3])
-    ax.set_xlabel(r"Local Fisher $\sigma_a^{\mathrm{CRB}}$")
-    ax.set_ylabel(r"NPE posterior $\sigma_a$")
-    ax.set_title("(c) Widths track Fisher estimate", pad=8)
+    ax.set_xlabel(r"Local Fisher width $\sigma_a^{\mathrm{CRB}}$")
+    ax.set_ylabel(r"NPE posterior width $\sigma_a$")
     ax.text(
         0.04,
-        0.93,
-        rf"Spearman $\rho = {rho:.2f}$" + f"\n$n$ = {int(inside.sum()):,}",
+        0.97,
+        rf"Spearman $\rho$ = {rho:.2f}"
+        + "\n"
+        + f"median ratio {median_ratio:.2f}"
+        + "\n"
+        + f"$n$ = {int(inside.sum()):,}",
         transform=ax.transAxes,
-        va="top",
         ha="left",
-        fontsize=8.0,
-        color=INK,
-        bbox=dict(boxstyle="round,pad=0.3", facecolor="white", edgecolor="#d5dae3", alpha=0.92),
+        va="top",
+        fontsize=6.3,
+        color=SOFT_INK,
+        linespacing=1.35,
     )
-    ax.legend(frameon=False, loc="lower right", handlelength=1.8, fontsize=8.0)
+    panel_title(ax, "Widths track the Fisher map")
+    panel_label(ax, "c", x=-0.2, y=1.0)
 
     save_figure(fig, out_dir, "neural-posterior", dpi, pdf)
+
+
+def reference_window(
+    npe_a: np.ndarray,
+    npe_i: np.ndarray,
+    a_grid: np.ndarray,
+    i_grid: np.ndarray,
+    mass: np.ndarray,
+    truth: tuple[float, float],
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    level = hpd_levels(mass, [0.95])[0]
+    ia, ii = np.nonzero(mass >= level)
+    a_lo = min(float(np.quantile(npe_a, 0.02)), float(a_grid[ia.min()]), truth[0])
+    a_hi = max(float(np.quantile(npe_a, 0.98)), float(a_grid[ia.max()]), truth[0])
+    i_lo = min(float(np.quantile(npe_i, 0.02)), float(i_grid[ii.min()]), truth[1])
+    i_hi = max(float(np.quantile(npe_i, 0.98)), float(i_grid[ii.max()]), truth[1])
+    span_a = max(a_hi - a_lo, 0.16)
+    span_i = max(i_hi - i_lo, 12.0)
+    mid_a, mid_i = 0.5 * (a_lo + a_hi), 0.5 * (i_lo + i_hi)
+    half_a, half_i = 0.58 * span_a, 0.58 * span_i
+    x_range = (max(0.0, mid_a - half_a), min(A_MAX, mid_a + half_a))
+    y_range = (max(I_LO, mid_i - half_i), min(I_HI, mid_i + half_i))
+    return x_range, y_range
+
+
+def display_sigma(
+    mass: np.ndarray, a_grid: np.ndarray, c_grid: np.ndarray, fraction: float = 0.06
+) -> tuple[float, float]:
+    pa, pc = mass.sum(axis=1), mass.sum(axis=0)
+    sd_a = float(np.sqrt(np.sum(pa * a_grid**2) - np.sum(pa * a_grid) ** 2))
+    sd_c = float(np.sqrt(np.sum(pc * c_grid**2) - np.sum(pc * c_grid) ** 2))
+    return (
+        fraction * sd_a / float(a_grid[1] - a_grid[0]),
+        fraction * sd_c / float(c_grid[1] - c_grid[0]),
+    )
+
+
+def nice_step(span: float, target: int = 4) -> float:
+    raw = span / target
+    magnitude = 10 ** np.floor(np.log10(raw))
+    for multiple in (1.0, 2.0, 2.5, 5.0, 10.0):
+        if raw <= multiple * magnitude:
+            return float(multiple * magnitude)
+    return float(10 * magnitude)
 
 
 def render_reference_posteriors(ref_dir: Path, out_dir: Path, dpi: int, pdf: bool) -> None:
     data = np.load(ref_dir / "posteriors.npz")
     summary = json.loads((ref_dir / "summary.json").read_text())
-    a, c = data["a"], data["c"]
-    cdf_diff = np.asarray(summary["npe_vs_reference"]["marginal_cdf_change"])
+    a_grid, c_grid = data["a"], data["c"]
+    a_display = np.linspace(0.0, A_MAX, len(a_grid))
+    i_display = np.degrees(np.arccos(np.linspace(C_LO, C_HI, len(c_grid))))[::-1]
+    i_grid = np.degrees(np.arccos(c_grid))[::-1]
+    order = showcase_cases(summary)
+    rng = np.random.default_rng(11)
+    shown = 2500
 
-    fig, axes = plt.subplots(
-        2, 3, figsize=(10.2, 6.2), sharex=True, sharey=True, constrained_layout=True
-    )
-    for k, ax in enumerate(axes.ravel()):
-        case = summary["cases"][k]
+    fig = plt.figure(figsize=(FIG_WIDTH, 2.75))
+    gs = GridSpec(1, 3, figure=fig, wspace=0.32, left=0.08, right=0.985, top=0.8, bottom=0.15)
+
+    for col, k in enumerate(order):
+        ax = fig.add_subplot(gs[0, col])
+        truth_a, truth_i = summary["cases"][k]["truth"]
         samples = data["samples"][:, k].astype(float)
-        cos_samples = np.cos(np.radians(samples[:2000, 1]))
-        ax.grid(True, color=GRID, linewidth=0.7, zorder=0)
+        pick = rng.choice(len(samples), size=shown, replace=False)
+        npe_a, npe_i = samples[pick, 0], samples[pick, 1]
+        mass = data["reference_mass"][k]
+        display_mass = gaussian_filter(
+            mass, sigma=display_sigma(mass, a_grid, c_grid), mode="nearest"
+        )[:, ::-1]
+
+        x_range, y_range = reference_window(
+            samples[:, 0], samples[:, 1], a_grid, i_grid, display_mass, (truth_a, truth_i)
+        )
+
         ax.scatter(
-            samples[:2000, 0],
-            cos_samples,
-            s=3.5,
-            color=ORANGE,
-            alpha=0.28,
-            edgecolors="none",
-            zorder=2,
+            npe_a,
+            npe_i,
+            s=1.4,
+            color=NPE,
+            alpha=0.4,
+            linewidths=0,
+            zorder=1,
             rasterized=True,
         )
-        mass = data["reference_mass"][k]
-        levels = hpd_levels(mass, [0.9, 0.5])
+        exact_90, exact_50 = hpd_levels(display_mass, [0.9, 0.5])
         ax.contour(
-            a,
-            c,
-            mass.T,
-            levels=[levels[0]],
-            colors=[BLUE_LIGHT],
-            linewidths=[1.35],
-            linestyles=["--"],
+            a_display,
+            i_display,
+            display_mass.T,
+            levels=[exact_90, exact_50],
+            colors=[EXACT],
+            linewidths=[0.8, 1.4],
             zorder=3,
         )
-        ax.contour(
-            a,
-            c,
-            mass.T,
-            levels=[levels[1]],
-            colors=[BLUE],
-            linewidths=[1.6],
-            zorder=4,
-        )
-        ta, ti = case["truth"]
-        tc = float(np.cos(np.radians(ti)))
-        ax.plot(
-            ta,
-            tc,
-            marker="+",
-            color="#11151d",
-            ms=8.5,
-            mew=1.8,
-            zorder=5,
-            path_effects=[pe.Stroke(linewidth=3.2, foreground="white"), pe.Normal()],
-        )
-        ax.set_xlim(-0.02, 1.00)
-        ax.set_ylim(C_LO - 0.02, C_HI + 0.02)
-        ax.set_xticks([0.0, 0.25, 0.5, 0.75, 0.98])
-        ax.set_xticklabels(["0.00", "0.25", "0.50", "0.75", "0.98"])
-        ax.set_yticks([0.2, 0.4, 0.6, 0.8, 1.0])
-        ax.set_title(rf"$a = {ta:.2f},\; i = {ti:.0f}$°", pad=7)
-
-        mean_a = float(samples[:, 0].mean())
-        mean_c = float(np.cos(np.radians(samples[:, 1])).mean())
-        badge_x = 0.96 if mean_a < 0.49 else 0.04
-        badge_ha = "right" if mean_a < 0.49 else "left"
-        badge_y = 0.05 if mean_c > 0.58 else 0.94
-        badge_va = "bottom" if mean_c > 0.58 else "top"
-        ax.text(
-            badge_x,
-            badge_y,
-            rf"$\Delta\mathrm{{CDF}}$: {cdf_diff[k, 0]:.2f} / {cdf_diff[k, 1]:.2f}",
-            transform=ax.transAxes,
-            ha=badge_ha,
-            va=badge_va,
-            fontsize=8.0,
+        ax.scatter(
+            truth_a,
+            truth_i,
+            marker="*",
+            s=60,
             color=INK,
-            bbox=dict(
-                boxstyle="round,pad=0.28", facecolor="white", edgecolor="#d5dae3", alpha=0.92
-            ),
-            zorder=6,
+            edgecolor="white",
+            linewidth=0.6,
+            zorder=5,
         )
 
-    for ax in axes[1]:
+        ax.set_xlim(*x_range)
+        ax.set_ylim(*y_range)
+        ax.set_box_aspect(1)
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=4, steps=[1, 2, 2.5, 5, 10]))
+        step = nice_step(y_range[1] - y_range[0])
+        first = np.ceil(y_range[0] / step) * step
+        ticks = np.arange(first, y_range[1] + 1e-9, step)
+        ax.set_yticks(ticks)
+        ax.set_yticklabels([degree_label(v) for v in ticks])
         ax.set_xlabel(r"Spin $a$")
-    for ax in axes[:, 0]:
-        ax.set_ylabel(r"$\cos i$")
+        if col == 0:
+            ax.set_ylabel(r"Inclination $i$")
+        panel_title(ax, rf"$a$ = {truth_a:.2f},  $i$ = {degree_label(truth_i)}")
+        panel_label(ax, "abc"[col], x=-0.2, y=1.0)
 
     handles = [
-        Line2D([0], [0], color=BLUE, lw=1.6, label="Exact 50% HPD"),
-        Line2D([0], [0], color=BLUE_LIGHT, lw=1.35, ls="--", label="Exact 90% HPD"),
         Line2D(
             [0],
             [0],
             marker="o",
-            color="none",
-            markerfacecolor=ORANGE,
-            markeredgecolor="none",
-            markersize=6.0,
-            alpha=0.8,
-            label="NPE posterior samples",
+            lw=0,
+            markersize=3.2,
+            color=NPE,
+            alpha=0.7,
+            label="NPE samples",
         ),
-        Line2D([0], [0], marker="+", color="#11151d", lw=0, markersize=8, mew=1.8, label="Truth"),
+        Line2D([0], [0], color=EXACT, lw=1.4, label="Exact posterior 50%"),
+        Line2D([0], [0], color=EXACT, lw=0.8, label="Exact posterior 90%"),
+        Line2D(
+            [0],
+            [0],
+            marker="*",
+            lw=0,
+            markersize=7.5,
+            color=INK,
+            markeredgecolor="white",
+            markeredgewidth=0.5,
+            label="Truth",
+        ),
     ]
     fig.legend(
         handles=handles,
-        loc="outside upper center",
+        loc="upper center",
+        bbox_to_anchor=(0.53, 0.995),
         ncol=4,
-        frameon=False,
-        columnspacing=1.6,
-        handletextpad=0.5,
+        columnspacing=2.0,
+        handlelength=1.6,
     )
     save_figure(fig, out_dir, "reference-posteriors", dpi, pdf)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Regenerate polished publication figures for the README and research assets."
+        description="Regenerate publication-quality figures for the README and paper."
     )
     parser.add_argument("--out", type=Path, default=ROOT / "assets/research")
     parser.add_argument("--crb", type=Path, default=ROOT / "results/m2_production_9/crb_grid.npz")
