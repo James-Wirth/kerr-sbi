@@ -1,23 +1,30 @@
 import argparse
 import json
-import shutil
 import signal
-import subprocess
 import time
 import tomllib
-from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
 from scipy.ndimage import binary_dilation
-from validate_transfer import scene, write_json
 
+from kerr_sbi.persistence import write_json
 from kerr_sbi.pfm import read_pfm
-from kerr_sbi.transfer import GeometryCache, Transfer, geometry_key, sha256
+from kerr_sbi.study import (
+    PROJECT_ROOT,
+    git_head,
+    hash_tree,
+    snapshot_files,
+    utc_now,
+    validate_run_name,
+    verify_files,
+)
+from kerr_sbi.transfer import GeometryCache, Transfer, geometry_key, sha256, transfer_scene
 from kerr_sbi.transfer_fourier import TransferFourier
 from kerr_sbi.visibility import FourierImage, direct_visibility, load_eht_csv, visibility_distance
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = PROJECT_ROOT
+scene = transfer_scene
 
 
 def region_masks(transfers: list[Transfer], dilation: int, span: float) -> dict:
@@ -47,16 +54,17 @@ def region_masks(transfers: list[Transfer], dilation: int, span: float) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(
+        description="Run bounded 25->35->49 subray transfer refinement with Fourier moments."
+    )
     parser.add_argument("--run", required=True)
     parser.add_argument("--settings", type=Path, default=ROOT / "configs/transfer_refinement.toml")
+    parser.add_argument("--pilot", type=Path, default=ROOT / "runs/transfer_pilot_20261003")
     args = parser.parse_args()
-    if Path(args.run).name != args.run:
-        raise ValueError("run must be a single new directory name")
+    destination = ROOT / "runs" / validate_run_name(args.run)
     start = time.perf_counter()
-    destination = ROOT / "runs" / args.run
     destination.mkdir(exist_ok=False)
-    old = ROOT / "runs/transfer_pilot_20261003"
+    old = args.pilot
     prior = json.loads((old / "protocol.json").read_text())
     settings = tomllib.loads(args.settings.read_text())["experiment"]
     if (
@@ -89,34 +97,27 @@ def main() -> None:
     np.testing.assert_array_equal(data.sigma, saved["sigma"])
     old_cache = GeometryCache(old / "geometry", Path(identity["binary_path"]), identity)
     cache = GeometryCache(destination / "geometry", Path(identity["binary_path"]), identity)
-    protected = {}
-    for folder in [old, *ROOT.glob("runs/eht_*_20261003"), ROOT / ".tools"]:
-        for path in folder.rglob("*"):
-            if path.is_file():
-                protected[str(path.relative_to(ROOT))] = sha256(path)
-    for name, digest in prior["preserved_artifacts"].items():
-        if sha256(ROOT / name) != digest:
-            raise ValueError(f"historical identity mismatch: {name}")
+    protected = hash_tree([old, *ROOT.glob("runs/eht_*_20261003"), ROOT / ".tools"], root=ROOT)
+    verify_files(prior["preserved_artifacts"], root=ROOT)
     snapshots = [
         Path(__file__),
         args.settings,
-        ROOT / "scripts/validate_transfer.py",
         ROOT / "src/kerr_sbi/transfer_fourier.py",
         ROOT / "src/kerr_sbi/transfer.py",
+        ROOT / "src/kerr_sbi/study.py",
         ROOT / "src/kerr_sbi/visibility.py",
         ROOT / "uv.lock",
     ]
-    for path in snapshots:
-        shutil.copyfile(path, destination / path.name)
+    snapshot_files(snapshots, destination)
     protocol = dict(
-        created_utc=datetime.now(UTC).isoformat(),
+        created_utc=utc_now(),
         settings=settings,
         sources=sources,
         binary=identity,
         prior_protocol_sha256=sha256(old / "protocol.json"),
         prior_predictions_sha256=sha256(old / "predictions.npz"),
         csv_sha256=sha256(csv),
-        consumer_commit=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+        consumer_commit=git_head(ROOT),
         source_hashes={str(p.relative_to(ROOT)): sha256(p) for p in snapshots},
         preserved_artifacts=protected,
         plan="For each source: reuse verified 15,25,tight25; new regular35,regular49,jitter49. "

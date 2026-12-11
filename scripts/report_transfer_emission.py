@@ -1,6 +1,5 @@
 import argparse
 import json
-from pathlib import Path
 
 import matplotlib
 
@@ -12,16 +11,19 @@ from matplotlib.colors import PowerNorm
 from matplotlib.transforms import Affine2D
 
 from kerr_sbi.radial_emission import radial_basis
+from kerr_sbi.study import PROJECT_ROOT, validate_run_name
 from kerr_sbi.visibility import direct_visibility, visibility_distance
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = PROJECT_ROOT
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(
+        description="Render figures and summary report for a radial-emission transfer study."
+    )
     parser.add_argument("--run", required=True)
     args = parser.parse_args()
-    folder = ROOT / "runs" / args.run
+    folder = ROOT / "runs" / validate_run_name(args.run)
     summary = json.loads((folder / "summary.json").read_text())
     protocol = json.loads((folder / "protocol.json").read_text())
     measured = np.load(folder / "predictions.npz")

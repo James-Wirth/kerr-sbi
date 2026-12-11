@@ -5,80 +5,61 @@ import subprocess
 import time
 import tomllib
 from copy import deepcopy
-from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
 import tomli_w
 
+from kerr_sbi.persistence import write_json
 from kerr_sbi.pfm import read_pfm
-from kerr_sbi.transfer import BUILD_FIELDS, GeometryCache, Transfer, geometry_key, sha256
+from kerr_sbi.study import (
+    PROJECT_ROOT,
+    git_head,
+    git_status,
+    hash_tree,
+    snapshot_files,
+    utc_now,
+    validate_run_name,
+)
+from kerr_sbi.transfer import (
+    BUILD_FIELDS,
+    GeometryCache,
+    Transfer,
+    geometry_key,
+    sha256,
+    transfer_scene,
+)
 from kerr_sbi.visibility import FourierImage, direct_visibility, load_eht_csv, visibility_distance
 
-ROOT = Path(__file__).resolve().parents[1]
-
-
-def write_json(path: Path, data: dict | list) -> None:
-    path.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
-
-
-def scene(
-    spin: float,
-    inclination: float,
-    radius: float,
-    q: float,
-    n: int,
-    nmax: int,
-    jitter: bool,
-    width: int,
-    height: int,
-    tol: float,
-) -> dict:
-    angle = np.deg2rad(inclination)
-    return {
-        "metric": {"kind": "kerr", "mass": 1.0, "spin": spin},
-        "camera": {
-            "position": [-85 * np.sin(angle), 0.0, 85 * np.cos(angle)],
-            "fov_deg": 22.0,
-            "width": width,
-            "height": height,
-            "supersample": n,
-            "supersample_max": nmax,
-            "jitter": jitter,
-        },
-        "disk": {
-            "model": "stylized",
-            "r_in": radius,
-            "r_out": 15.0,
-            "emissivity_index": q,
-            "g_power": 3.0,
-        },
-        "sky": {"uniform": [0.0, 0.0, 0.0]},
-        "integrator": {"tol": tol, "max_steps": 20000},
-    }
+ROOT = PROJECT_ROOT
+scene = transfer_scene
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(
+        description="Validate schema-v1 per-subray transfer exports and EHT visibility quadrature."
+    )
     parser.add_argument("--run", required=True)
     parser.add_argument("--identity", type=Path, required=True)
     parser.add_argument("--settings", type=Path, default=ROOT / "configs/transfer_pilot.toml")
+    parser.add_argument(
+        "--visibility-run", type=Path, default=ROOT / "runs/eht_visibility_20261003"
+    )
+    parser.add_argument("--emission-run", type=Path, default=ROOT / "runs/eht_emission_20261003")
     args = parser.parse_args()
-    if Path(args.run).name != args.run:
-        raise ValueError("run must be a single directory name")
+    destination = ROOT / "runs" / validate_run_name(args.run)
     settings = tomllib.loads(args.settings.read_text())["experiment"]
     if (
         6 * (2 + len(settings["emissivity_variants"])) + 2 + 2 * (len(settings["sampling"]) + 1)
         > settings["render_budget"]
     ):
         raise ValueError("planned render count exceeds budget")
-    destination = ROOT / "runs" / args.run
     destination.mkdir(exist_ok=False)
     identity = json.loads(args.identity.read_text())
     binary = Path(identity["binary_path"])
     cache = GeometryCache(destination / "geometry", binary, identity)
-    csv = ROOT / "runs/eht_visibility_20261003/observations.csv"
-    prior = ROOT / "runs/eht_emission_20261003/summary.json"
+    csv = args.visibility_run / "observations.csv"
+    prior = args.emission_run / "summary.json"
     selected = json.loads(prior.read_text())
     radius, inclination, q, scale, angle, dx, dy = selected["parameters"]
     sources = {
@@ -103,28 +84,29 @@ def main() -> None:
             flux=selected["flux_jy"],
         ),
     }
-    protected = [ROOT / ".tools/nullgeo/bin/nullgeo"]
-    for directory in ROOT.glob("runs/eht_*_20261003"):
-        protected.extend(p for p in directory.rglob("*") if p.is_file())
-    preserved = {str(p.relative_to(ROOT)): sha256(p) for p in protected}
+    preserved = {
+        str((ROOT / ".tools/nullgeo/bin/nullgeo").relative_to(ROOT)): sha256(
+            ROOT / ".tools/nullgeo/bin/nullgeo"
+        )
+    } | hash_tree(ROOT.glob("runs/eht_*_20261003"), root=ROOT)
     snapshots = [
         Path(__file__),
         args.settings,
         ROOT / "src/kerr_sbi/transfer.py",
+        ROOT / "src/kerr_sbi/study.py",
         ROOT / "src/kerr_sbi/visibility.py",
         ROOT / "src/kerr_sbi/pfm.py",
         ROOT / "uv.lock",
         args.identity,
     ]
-    for path in snapshots:
-        shutil.copyfile(path, destination / path.name)
+    snapshot_files(snapshots, destination)
     shutil.copyfile(csv, destination / "observations.csv")
     protocol = {
-        "created_utc": datetime.now(UTC).isoformat(),
+        "created_utc": utc_now(),
         "settings": settings,
         "sources": sources,
-        "consumer_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
-        "consumer_status": subprocess.check_output(["git", "status", "--porcelain"], text=True),
+        "consumer_commit": git_head(ROOT),
+        "consumer_status": git_status(ROOT, porcelain=True),
         "binary": identity,
         "csv_sha256": sha256(csv),
         "selected_source_sha256": sha256(prior),

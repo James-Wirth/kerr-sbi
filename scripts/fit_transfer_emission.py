@@ -1,24 +1,31 @@
 import argparse
 import json
-import shutil
 import signal
-import subprocess
 import time
 import tomllib
-from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
 from scipy.optimize import least_squares
-from validate_transfer import scene, write_json
 
+from kerr_sbi.persistence import write_json
 from kerr_sbi.pfm import read_pfm
 from kerr_sbi.radial_emission import RadialFourier, radial_intensity
-from kerr_sbi.transfer import GeometryCache, geometry_key, require, sha256
+from kerr_sbi.study import (
+    PROJECT_ROOT,
+    git_head,
+    hash_tree,
+    snapshot_files,
+    utc_now,
+    validate_run_name,
+    verify_files,
+)
+from kerr_sbi.transfer import GeometryCache, geometry_key, require, sha256, transfer_scene
 from kerr_sbi.transfer_fourier import TransferFourier
 from kerr_sbi.visibility import load_eht_csv, visibility_distance
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = PROJECT_ROOT
+scene = transfer_scene
 SETTINGS = ("n25", "n35", "n49", "jitter49", "tight")
 COMPARISONS = (("n25", "n35"), ("n35", "n49"), ("n49", "jitter49"), ("n25", "tight"))
 
@@ -37,13 +44,23 @@ def kwargs(parameters: list[float]) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(
+        description="Fit radial emission and observing nuisances on cached transfers."
+    )
     parser.add_argument("--run", required=True)
     parser.add_argument("--config", type=Path, default=ROOT / "configs/transfer_emission.toml")
+    parser.add_argument("--pilot", type=Path, default=ROOT / "runs/transfer_pilot_20261003")
+    parser.add_argument(
+        "--refinement", type=Path, default=ROOT / "runs/transfer_refinement_20261003"
+    )
+    parser.add_argument(
+        "--identity",
+        type=Path,
+        default=ROOT / ".tools/nullgeo-transfer-c2a46a6-20261003/identity.json",
+    )
     args = parser.parse_args()
-    require(Path(args.run).name == args.run, "a fresh single directory name is required")
+    destination = ROOT / "runs" / validate_run_name(args.run)
     started = time.perf_counter()
-    destination = ROOT / "runs" / args.run
     destination.mkdir(exist_ok=False)
     cfg = tomllib.loads(args.config.read_text())["experiment"]
     require(cfg["new_render_budget"] == 0, "this design is cache-only")
@@ -55,10 +72,10 @@ def main() -> None:
 
     signal.signal(signal.SIGALRM, deadline)
     signal.setitimer(signal.ITIMER_REAL, cfg["max_seconds"])
-    pilot = ROOT / "runs/transfer_pilot_20261003"
-    refinement = ROOT / "runs/transfer_refinement_20261003"
+    pilot = args.pilot
+    refinement = args.refinement
     prior = json.loads((refinement / "protocol.json").read_text())
-    identity_path = ROOT / ".tools/nullgeo-transfer-c2a46a6-20261003/identity.json"
+    identity_path = args.identity
     identity = json.loads(identity_path.read_text())
     require(identity == prior["binary"], "renderer identity differs from refinement")
     require(sha256(Path(identity["binary_path"])) == identity["binary_sha256"], "binary mismatch")
@@ -70,18 +87,13 @@ def main() -> None:
     np.testing.assert_array_equal(data.uv, saved["uv"])
     np.testing.assert_array_equal(data.sigma, saved["sigma"])
     require(len(data.uv) == 6568, "incorrect baseline selection")
-    protected = dict(prior["preserved_artifacts"])
-    for folder in (refinement,):
-        for path in folder.rglob("*"):
-            if path.is_file():
-                protected[str(path.relative_to(ROOT))] = sha256(path)
-    for name, digest in protected.items():
-        require(sha256(ROOT / name) == digest, f"changed historical artifact: {name}")
+    protected = dict(prior["preserved_artifacts"]) | hash_tree([refinement], root=ROOT)
+    verify_files(protected, root=ROOT)
     snapshot_paths = [
         Path(__file__),
         args.config,
-        ROOT / "scripts/validate_transfer.py",
         ROOT / "src/kerr_sbi/transfer.py",
+        ROOT / "src/kerr_sbi/study.py",
         ROOT / "src/kerr_sbi/transfer_fourier.py",
         ROOT / "src/kerr_sbi/radial_emission.py",
         ROOT / "tests/test_radial_emission.py",
@@ -89,14 +101,13 @@ def main() -> None:
         ROOT / "uv.lock",
         identity_path,
     ]
-    for path in snapshot_paths:
-        shutil.copyfile(path, destination / path.name)
+    snapshot_files(snapshot_paths, destination)
     protocol = dict(
-        created_utc=datetime.now(UTC).isoformat(),
+        created_utc=utc_now(),
         settings=cfg,
         sources=sources,
         binary=identity,
-        consumer_commit=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+        consumer_commit=git_head(ROOT),
         source_hashes={str(p.relative_to(ROOT)): sha256(p) for p in snapshot_paths},
         prior_protocol_sha256=sha256(refinement / "protocol.json"),
         csv_sha256=sha256(csv_path),
@@ -303,7 +314,7 @@ def main() -> None:
     fit("emission_fixed_nuisance", False, True, first["nuisance"])
     fit("joint", True, True, neutral)
     frozen = dict(
-        created_utc=datetime.now(UTC).isoformat(),
+        created_utc=utc_now(),
         truth=sources["truth"],
         candidate_geometry=sources["candidate"],
         fits=fits,
