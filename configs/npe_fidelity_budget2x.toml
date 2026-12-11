@@ -1,0 +1,227 @@
+[prior]
+a_min = 0.0
+a_max = 0.98
+incl_min_deg = 5.0
+incl_max_deg = 80.0
+logit_clip = 1e-06
+
+[scene]
+mass = 1.0
+camera_distance = 85.0
+fov_deg = 22.0
+width = 64
+height = 64
+supersample = 9
+r_in = 0.0
+r_out = 15.0
+
+[emission]
+model = "stylized"
+g_power = 3.0
+emissivity_index = 2.0
+
+[simulator]
+version = "0.2.0"
+timeout_seconds = 120.0
+smoke_png = false
+
+[observation]
+sigma_psf = 1.0
+kernel_size = 7
+flux_sum = 4096.0
+sigma_n = 20.0
+s = "training_median"
+asinh_scale_factor = 0.1
+
+[emission_check]
+blackbody_t_in = 40000.0
+spins = [
+    0.0,
+    0.5,
+    0.98,
+]
+inclinations_deg = [
+    5.0,
+    45.0,
+    80.0,
+]
+asinh_peak_fraction = 0.1
+achromatic_tolerance = 1e-06
+peak_range_limit = 100.0
+figure_dpi = 180
+
+[sensitivity]
+a_min = 0.02
+a_max = 0.96
+a_count = 8
+incl_min_deg = 8.0
+incl_max_deg = 78.0
+incl_count = 8
+delta_a = 0.02
+delta_incl_deg = 1.0
+noise_peak_fractions = [
+    0.01,
+    0.03,
+    0.1,
+    0.3,
+]
+robustness_indices = [
+    [
+        1,
+        1,
+    ],
+    [
+        1,
+        6,
+    ],
+    [
+        6,
+        1,
+    ],
+    [
+        6,
+        6,
+    ],
+]
+robustness_step_factor = 2.0
+robustness_relative_tolerance = 0.2
+derivative_indices = [
+    [
+        1,
+        1,
+    ],
+    [
+        6,
+        1,
+    ],
+    [
+        6,
+        6,
+    ],
+]
+singular_tolerance = 1e-12
+well_constrained_sigma_a = 0.05
+weakly_constrained_sigma_a = 0.2
+figure_dpi = 180
+
+[derivative_check]
+step_factors = [
+    1.0,
+    0.5,
+    0.25,
+]
+relative_tolerance = 0.2
+diagnostic_sigma_n = 20.0
+figure_dpi = 180
+
+[supersampling_check]
+levels = [
+    3,
+    5,
+    9,
+]
+joint_relative_tolerance = 0.1
+
+[training]
+seed = 1
+batch_size = 256
+learning_rate = 0.0003
+warmup_steps = 500
+weight_decay = 0.0001
+gradient_clip = 1.0
+validation_fraction = 0.1
+validation_noise_seed = 42
+patience = 20
+max_epochs = 200
+max_steps = 0
+embedding_dim = 64
+conv_channels = [
+    32,
+    64,
+    128,
+    128,
+    128,
+]
+dense_width = 256
+flow_layers = 6
+flow_nn_width = 50
+flow_nn_depth = 1
+spline_knots = 8
+spline_interval = 5.0
+
+[dummy_training]
+batch_size = 8
+warmup_steps = 5
+max_steps = 20
+posterior_samples = 19
+posterior_seed = 103
+
+[local_smoke]
+batch_size = 8
+warmup_steps = 5
+max_steps = 40
+max_epochs = 20
+
+[dummy_overfit]
+subset_size = 32
+max_steps = 200
+target_check_steps = 50
+max_seconds = 300.0
+sigma_n = 0.0
+
+[local_pilot]
+batch_size = 32
+warmup_steps = 200
+max_epochs = 200
+max_steps = 0
+patience = 200
+
+[local_pilot_data]
+train_count = 2000
+train_seed = 1
+dev_count = 200
+dev_seed = 3
+checkpoint_steps = 1000
+
+[physical_overfit]
+subset_size = 256
+batch_size = 32
+warmup_steps = 50
+max_epochs = 1000
+max_steps = 1000
+patience = 1000
+target_check_steps = 200
+target_nll_gain = 1.0
+max_seconds = 300.0
+sigma_n = 0.0
+
+[development_diagnostics]
+posterior_samples = 199
+noise_seed = 104
+posterior_seed = 105
+shuffle_seed = 106
+batch_size = 16
+rank_bins = 20
+figure_dpi = 160
+
+[dataset]
+montage_columns = 6
+montage_max_images = 30
+montage_peak_fraction = 0.1
+figure_dpi = 180
+
+[dummy_dataset]
+train_count = 64
+test_count = 16
+train_seed = 101
+test_seed = 102
+center_margin_fraction = 0.15
+width_fraction = 0.06
+
+[paths]
+scene_template = "configs/scene_template.toml"
+data = "data"
+runs = "runs"
+logs = "logs"
+figures = "results/figures"
+results = "results"
