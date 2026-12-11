@@ -10,6 +10,8 @@ from pathlib import Path
 import numpy as np
 import tomli_w
 
+from kerr_sbi.persistence import file_sha256
+from kerr_sbi.study import kerr_stylized_scene, require
 from kerr_sbi.visibility import UAS_TO_RAD, image_frequencies, translation_phase
 
 SAMPLE_DTYPE = np.dtype(
@@ -55,8 +57,7 @@ TRACE_FIELDS = (
 
 
 def sha256(path: Path) -> str:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+    return file_sha256(path)
 
 
 def canonical_hash(value: dict) -> str:
@@ -77,9 +78,34 @@ def geometry_key(scene: dict, binary_identity: dict) -> str:
     )
 
 
-def require(condition: bool, message: str) -> None:
-    if not condition:
-        raise ValueError(message)
+def transfer_scene(
+    spin: float,
+    inclination: float,
+    radius: float,
+    q: float,
+    n: int,
+    nmax: int,
+    jitter: bool,
+    width: int,
+    height: int,
+    tol: float,
+) -> dict:
+    return kerr_stylized_scene(
+        spin=spin,
+        inclination_deg=inclination,
+        distance=85.0,
+        fov_deg=22.0,
+        width=width,
+        height=height,
+        supersample=n,
+        supersample_max=nmax,
+        jitter=jitter,
+        r_in=radius,
+        r_out=15.0,
+        emissivity_index=q,
+        g_power=3.0,
+        tolerance=tol,
+    )
 
 
 def radical_inverse(indices: np.ndarray, base: int) -> np.ndarray:

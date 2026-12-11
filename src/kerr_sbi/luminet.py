@@ -141,3 +141,93 @@ def residual_metrics(values: np.ndarray) -> dict:
     if not np.all(np.isfinite(values)):
         return {"rms": None, "max": None}
     return {"rms": float(np.sqrt(np.mean(values**2))), "max": float(np.max(np.abs(values)))}
+
+
+def compare_rings(first: dict, second: dict, gates: dict[str, float]) -> dict:
+    rows = []
+    for index in range(first["b"].shape[0]):
+        metrics = {
+            key: residual_metrics(first[key][index] - second[key][index]) for key in ("b", "z")
+        }
+        valid = bool(np.all(first["valid"][index]) and np.all(second["valid"][index]))
+        passed = valid and all(
+            metrics[key][stat] is not None and metrics[key][stat] <= gates[f"{key}_{stat}"]
+            for key in ("b", "z")
+            for stat in ("rms", "max")
+        )
+        rows.append(dict(**metrics, valid=valid, passed=passed))
+    return dict(rings=rows, passed=all(row["passed"] for row in rows))
+
+
+def evaluate_transfer_rings(
+    samples: np.ndarray,
+    diagnostics: dict,
+    distance: float,
+    beta: np.ndarray,
+    radii: np.ndarray,
+    reference: dict,
+    settings: dict,
+) -> tuple[dict, dict, dict]:
+    hits = samples["has_intersection"].astype(bool)
+    available = hits & samples["g_valid"].astype(bool) & samples["g_available"].astype(bool)
+    xy = impact_coordinates(samples["screen_u"], samples["screen_v"], distance)
+    conditional = np.full(len(samples), np.nan)
+    conditional[available] = corrected_redshift(samples["g"][available], distance) - redshift(
+        samples["radius"][available], xy[available, 0], settings["inclination"]
+    )
+    absolute = np.abs(conditional[available])
+    conditional_stats = dict(p99=float(np.quantile(absolute, 0.99)), max=float(absolute.max()))
+    conditional_stats["passed"] = all(
+        conditional_stats[k] <= v for k, v in settings["conditional"].items()
+    )
+    product = reconstruct_rings(
+        samples,
+        distance,
+        beta,
+        radii,
+        reference["b"],
+        settings["neighbours"],
+        settings["stencil_distance"],
+        settings["stencil_radius_span"],
+        settings["max_offset"],
+    )
+    clean = all(
+        diagnostics[key] == 0
+        for key in (
+            "unfinished",
+            "invalid_radius",
+            "invalid_g",
+            "invalid_radiance",
+            "missing_g_at_hit",
+        )
+    )
+    metrics = dict(
+        matched=compare_rings(product, reference, settings["matched"]),
+        conditional=conditional_stats,
+        diagnostics=diagnostics,
+        clean=clean,
+    )
+    extras = dict(conditional_residual=conditional, hit_mask=hits, available_mask=available)
+    return product, metrics, extras
+
+
+def compare_tolerance_samples(
+    first: np.ndarray,
+    second: np.ndarray,
+    gates: dict[str, float],
+    assert_same_nodes: bool = False,
+) -> dict:
+    if assert_same_nodes:
+        for key in ("screen_u", "screen_v", "weight", "pixel_index", "sample_index"):
+            np.testing.assert_array_equal(first[key], second[key])
+    shared = first["has_intersection"].astype(bool) & second["has_intersection"].astype(bool)
+    tolerance = dict(
+        hit_changes=int(np.count_nonzero(first["has_intersection"] != second["has_intersection"])),
+        outcome_changes=int(np.count_nonzero(first["outcome"] != second["outcome"])),
+        radius_max=float(np.max(np.abs(first["radius"][shared] - second["radius"][shared]))),
+        g_max=float(np.max(np.abs(first["g"][shared] - second["g"][shared]))),
+    )
+    tolerance["passed"] = tolerance["hit_changes"] == tolerance["outcome_changes"] == 0 and all(
+        tolerance[k] <= v for k, v in gates.items()
+    )
+    return tolerance

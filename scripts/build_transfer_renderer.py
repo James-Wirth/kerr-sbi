@@ -10,7 +10,9 @@ from kerr_sbi.transfer import sha256
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(
+        description="Archive and build a clean-checkout nullgeo transfer renderer with identity."
+    )
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--destination", type=Path, required=True)
