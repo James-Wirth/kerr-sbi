@@ -13,6 +13,3 @@ logs/
 results/
 
 !/assets/research/synthetic-observations.png
-!/assets/research/fisher-information.png
-!/assets/research/neural-posterior.png
-!/assets/research/reference-posteriors.png
