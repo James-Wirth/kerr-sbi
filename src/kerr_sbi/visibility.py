@@ -277,3 +277,158 @@ def fit_station_gains(
         ),
         "groups": records,
     }
+
+
+def fit_penalized_station_gains(
+    target: np.ndarray,
+    candidate: np.ndarray,
+    data: VisibilityData,
+    interval_seconds: float,
+    amplitude_bounds: tuple[float, float] = (0.5, 2.0),
+    log_amp_sigma: float | None = 0.1,
+    phase_only: bool = False,
+) -> tuple[np.ndarray, dict]:
+    visibility_distance(target, candidate, data.sigma)
+    if not np.isfinite(interval_seconds) or interval_seconds <= 0:
+        raise ValueError("positive finite calibration interval required")
+    if not phase_only and not 0 < amplitude_bounds[0] < 1 < amplitude_bounds[1]:
+        raise ValueError("gain bounds must contain unity")
+    if log_amp_sigma is not None and (not np.isfinite(log_amp_sigma) or log_amp_sigma <= 0):
+        raise ValueError("positive finite log-amplitude prior sigma required")
+    groups = np.floor(data.time_hours * 3600 / interval_seconds).astype(int)
+    prediction = np.empty_like(candidate)
+    records = []
+    prior_sq = 0.0
+    log_amps_all: list[float] = []
+    for group in np.unique(groups):
+        selected = groups == group
+        names, indices = np.unique(data.stations[selected], return_inverse=True)
+        station_indices = indices.reshape(-1, 2)
+        n = len(names)
+        if phase_only:
+            if n == 1:
+                prediction[selected] = candidate[selected]
+                records.append(
+                    {
+                        "interval": int(group),
+                        "stations": names.tolist(),
+                        "amplitudes": [1.0],
+                        "phases_rad": [0.0],
+                        "success": True,
+                        "measurements": int(selected.sum()),
+                    }
+                )
+                continue
+            lower = np.full(n - 1, -np.pi)
+            upper = np.full(n - 1, np.pi)
+
+            def transformed_phase(
+                parameters: np.ndarray,
+                selected: np.ndarray = selected,
+                station_indices: np.ndarray = station_indices,
+            ) -> np.ndarray:
+                phases = np.r_[0.0, parameters]
+                gains = np.exp(1j * phases)
+                return (
+                    candidate[selected]
+                    * gains[station_indices[:, 0]]
+                    * gains[station_indices[:, 1]].conj()
+                )
+
+            def residual_phase(
+                parameters: np.ndarray,
+                selected: np.ndarray = selected,
+                transformed=transformed_phase,
+            ) -> np.ndarray:
+                delta = (transformed(parameters) - target[selected]) / data.sigma[selected]
+                return np.r_[delta.real, delta.imag]
+
+            fit = least_squares(
+                residual_phase,
+                np.zeros(n - 1),
+                bounds=(lower, upper),
+                max_nfev=150,
+                ftol=1e-9,
+                xtol=1e-9,
+                gtol=1e-9,
+            )
+            prediction[selected] = transformed_phase(fit.x)
+            amps = np.ones(n, dtype=float)
+            phases = np.r_[0.0, fit.x]
+        else:
+            lower = np.r_[np.full(n, np.log(amplitude_bounds[0])), np.full(n - 1, -np.pi)]
+            upper = np.r_[np.full(n, np.log(amplitude_bounds[1])), np.full(n - 1, np.pi)]
+
+            def transformed_full(
+                parameters: np.ndarray,
+                n: int = n,
+                selected: np.ndarray = selected,
+                station_indices: np.ndarray = station_indices,
+            ) -> np.ndarray:
+                phases = np.r_[0.0, parameters[n:]]
+                gains = np.exp(parameters[:n] + 1j * phases)
+                return (
+                    candidate[selected]
+                    * gains[station_indices[:, 0]]
+                    * gains[station_indices[:, 1]].conj()
+                )
+
+            def residual_full(
+                parameters: np.ndarray,
+                n: int = n,
+                selected: np.ndarray = selected,
+                transformed=transformed_full,
+            ) -> np.ndarray:
+                delta = (transformed(parameters) - target[selected]) / data.sigma[selected]
+                if log_amp_sigma is None:
+                    return np.r_[delta.real, delta.imag]
+                penalty = parameters[:n] / log_amp_sigma
+                return np.r_[delta.real, delta.imag, penalty]
+
+            fit = least_squares(
+                residual_full,
+                np.zeros(2 * n - 1),
+                bounds=(lower, upper),
+                max_nfev=150,
+                ftol=1e-9,
+                xtol=1e-9,
+                gtol=1e-9,
+            )
+            prediction[selected] = transformed_full(fit.x)
+            log_a = fit.x[:n]
+            amps = np.exp(log_a)
+            phases = np.r_[0.0, fit.x[n:]]
+            log_amps_all.extend(log_a.tolist())
+            if log_amp_sigma is not None:
+                prior_sq += float(np.sum((log_a / log_amp_sigma) ** 2))
+        records.append(
+            {
+                "interval": int(group),
+                "stations": names.tolist(),
+                "amplitudes": amps.tolist(),
+                "phases_rad": phases.tolist(),
+                "success": bool(fit.success),
+                "measurements": int(selected.sum()),
+            }
+        )
+    data_dist = visibility_distance(target, prediction, data.sigma)
+    prior_dist = float(np.sqrt(prior_sq))
+    total_dist = float(np.hypot(data_dist, prior_dist))
+    return prediction, {
+        "data_distance": data_dist,
+        "prior_distance": prior_dist,
+        "total_distance": total_dist,
+        "interval_seconds": interval_seconds,
+        "amplitude_bounds": list(amplitude_bounds),
+        "log_amp_sigma": log_amp_sigma,
+        "phase_only": phase_only,
+        "all_optimizers_succeeded": all(record["success"] for record in records),
+        "max_amplitude_departure": max(
+            abs(value - 1.0) for record in records for value in record["amplitudes"]
+        ),
+        "rms_log_amplitude": float(np.sqrt(np.mean(np.square(log_amps_all))))
+        if log_amps_all
+        else 0.0,
+        "num_intervals": len(records),
+        "num_gain_parameters": len(log_amps_all),
+    }

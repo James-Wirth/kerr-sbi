@@ -6,6 +6,7 @@ from kerr_sbi.visibility import (
     FourierImage,
     VisibilityData,
     direct_visibility,
+    fit_penalized_station_gains,
     fit_station_gains,
     fit_visibility_pair,
     load_eht_csv,
@@ -118,3 +119,41 @@ def test_station_gain_recovery_and_closure_invariance() -> None:
         return float(np.angle(v[0] * v[1] * v[2].conj()))
 
     assert phase(prediction) == pytest.approx(phase(candidate), abs=1e-12)
+
+
+def test_penalized_station_gains_monotonic_and_matches_unpenalized():
+    stations = np.array(
+        [["AA", "LM"], ["AA", "SM"], ["AA", "AZ"], ["LM", "SM"], ["LM", "AZ"], ["SM", "AZ"]]
+    )
+    uv = np.array([[1e9, 0], [0, 1e9], [2e9, 1e9], [-1e9, 2e9], [3e9, -1e9], [1e9, 3e9]])
+    candidate = np.array(
+        [0.4 + 0.1j, 0.3 - 0.2j, 0.25 + 0.05j, 0.2 - 0.15j, 0.18 + 0.08j, 0.12 - 0.05j]
+    )
+    target = (
+        candidate
+        * np.array([1.08, 0.94, 1.03, 0.97, 1.06, 0.92])
+        * np.exp(1j * np.array([0.1, -0.2, 0.15, -0.3, 0.05, 0.25]))
+    )
+    sigma = np.full(len(uv), 0.005)
+    data = VisibilityData(np.zeros(len(uv)), stations, uv, target, sigma, "")
+
+    pred_unpen, info_unpen = fit_station_gains(target, candidate, data, 300.0, (0.8, 1.2))
+    pred_none, info_none = fit_penalized_station_gains(
+        target, candidate, data, 300.0, (0.8, 1.2), log_amp_sigma=None
+    )
+    assert np.allclose(pred_unpen, pred_none, atol=1e-9)
+    assert info_none["total_distance"] == pytest.approx(info_unpen["distance"], abs=1e-9)
+    assert info_none["prior_distance"] == 0.0
+
+    _, info_phase = fit_penalized_station_gains(target, candidate, data, 300.0, phase_only=True)
+    _, info_05 = fit_penalized_station_gains(target, candidate, data, 300.0, (0.5, 2.0), 0.05)
+    _, info_10 = fit_penalized_station_gains(target, candidate, data, 300.0, (0.5, 2.0), 0.10)
+    _, info_20 = fit_penalized_station_gains(target, candidate, data, 300.0, (0.5, 2.0), 0.20)
+    assert info_phase["max_amplitude_departure"] == 0.0
+    assert (
+        info_phase["total_distance"]
+        >= info_05["total_distance"] - 1e-8
+        >= info_10["total_distance"] - 1e-8
+        >= info_20["total_distance"] - 1e-8
+        >= info_none["total_distance"] - 1e-8
+    )
