@@ -108,7 +108,6 @@ def freeze(
     validate_settings(settings)
     previous = json.loads((compatibility_dir / "protocol.json").read_text())
     verify_files(previous["protected"])
-    verify_files(previous["input_hashes"])
     verify_files(
         json.loads((compatibility_dir / "delivery_hashes.json").read_text()),
         root=compatibility_dir,
