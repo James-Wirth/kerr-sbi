@@ -1,0 +1,26 @@
+spins = [0.0, 0.25, 0.5, 0.75, 0.9, 0.95, 0.98]
+inclinations = [15, 30, 45, 60, 75]
+fractions = [0.0, 0.25, 0.5, 0.75, 1.0]
+radius_max = 8.0
+draws = 20
+seed = 20261231
+render_budget = 210
+reference = "radius_boundary_20261220"
+identity = ".tools/nullgeo-transfer-c2a46a6-20261003/identity.json"
+
+[taper]
+fractions = [0.5, 1.0]
+widths = [0.0, 0.25, 1.0]
+indices = [1.5, 2.0, 3.0]
+
+[screen]
+sizes = [32, 64]
+image = 0.25
+cdf = 0.02
+mean = 0.05
+width = 0.05
+log_evidence = 0.1
+narrow = 0.5
+bayes_factor = 10.0
+tail = 0.01
+aperture_pixels = [8, 16]
