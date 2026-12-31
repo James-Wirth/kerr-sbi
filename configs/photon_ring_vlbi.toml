@@ -1,0 +1,217 @@
+title = "Can the first lensed photon ring distinguish spin at a common disk edge?"
+version = 1
+status = "proposed"
+scope = "Synthetic static-source forecast. No measured M87* amplitudes or phases, mission schedule or sensitivity prediction."
+execution = "Deferred. Freeze each stage separately after approval, before rendering, fitting or training."
+freeze = ["source revision and changes", "driver", "config", "uv.lock", "renderer identity", "input hashes", "RNG streams", "sample selections", "optimizer starts", "budgets", "acceptance gates"]
+
+[ground]
+csv = "runs/transfer_pilot_20261003/observations.csv"
+csv_sha256 = "6411680cdd4a0b6a651b56c8ada9069ae49659935877ff7e03acb9b173a80bb2"
+columns = ["time(UTC)", "T1", "T2", "U(lambda)", "V(lambda)", "Isigma(Jy)"]
+baseline_glambda = [0.1, 8.0]
+historical_run = "eht_isco_gains_20261220"
+historical_rows = 6568
+historical_distance_atol = 0.001
+control = "Reproduce the archived fixed-edge and ISCO fits against unrounded saved distances. Exclude the 222 rows beyond 8 Gλ from all new designs."
+
+[array]
+caps_glambda = [8, 15, 25, 35]
+cumulative_rows = [6346, 6514, 6682, 6850]
+anchor = ["AA", "LM"]
+added_station = "S"
+bin_seconds = 300
+eligible_bins = 22
+selected_bins = 21
+times_per_bin = 12
+cap_atol_glambda = 1e-12
+construction = """
+Keep ground rows once. Take the first 21 chronological floor(3600 time_hours / 300)
+bins with at least 12 distinct AA–LM times, and their first 12 times. Index selected
+bins by 3j+k, j=0..6, k=0..2. For time index h=0..11, b=uv(AA,LM) in Gλ and
+C=(15,25,35)[k], set R=C−2.5+2.5(12j+h)/83, φ=π(j+h/120)/7, d=(cos φ,sin φ),
+c=|d·b|/2, L=sqrt(R²−|b|²/4+c²)−c. Add uv(AA,S)=Ld+b/2 and uv(LM,S)=Ld−b/2.
+Accumulate bands by construction and convert to wavelengths for the forward model.
+"""
+controls = ["move the same k=0 bins to each reach", "omit LM–S", "rotate synthetic grid by π/14"]
+
+[noise]
+model = "Independent Gaussian noise in each real and imaginary component after station gains. Keep ground Isigma and all low-SNR rows."
+nominal_sample_seconds = 10
+aa_s_sigma_mjy = [1.0, 3.0, 10.0, 30.0]
+lm_s_sigma_multiplier = 4.0
+primary_aa_s_sigma_mjy = 3.0
+snr = "Report |V|/σ and |V1|/σ on added rows by band and link, with 10th, 50th and 90th percentiles and quadrature sums."
+
+[nuisance]
+source_scale = [0.9, 1.1]
+angle_deg = [-180.0, 180.0]
+offset_per_axis_uas = [-30.0, 30.0]
+flux_jy = [0.3, 1.2]
+interval_seconds = 300
+log_amplitude_sigma = 0.1
+amplitude_bounds = [0.5, 2.0]
+prior = "Uniform source parameters, independent truncated zero-mean Gaussian log gains and free circular-uniform phases per station and bin, including S."
+phase_gauge = "One reference per connected component. Repeat with phases per timestamp and 300 s amplitudes. Check the translation gauge where exact."
+
+[scene]
+renderer_commit = "c2a46a64b2d17e33d5d6b6c0c976e6102f8a9f08"
+binary_sha256 = "722f2a73b83fd05931a73a86b007476c92d257496b7a1db5e133361cb0aa786b"
+disk = "stylized"
+camera_distance_m = 85.0
+fov_deg = 22.0
+fov_uas = 125.0
+outer_radius_m = 15.0
+maximum_inner_radius_m = 8.0
+emissivity_index = 2.0
+g_power = 3.0
+max_steps = 20000
+radius = "r_in = ISCO(a) + t (8 − ISCO(a)). Request zero at t=0 and verify the renderer clamp. Re-trace every changed opaque edge."
+
+[pairs]
+inclination_deg = 18.0
+truth_flux_jy = 0.6
+truth_angle_deg = 0.0
+truth_offset_uas = [0.0, 0.0]
+truth_spin = 0.98
+alternative_spin = 0.0
+common_fractions = [0.0, 0.375, 1.0]
+extra_pair = "Match the t=3/8 truth radius with a lower-spin ISCO using a bracketed root at full precision (a ≈ 0.5563193)."
+reverse_pairs = true
+orders = ["all", "n=0", "n>=1", "n=1", "all except n=1"]
+partition = """
+Use OrderedTransfer with image-order and redshift CSVs from the same export.
+Count prior equatorial crossings at emitting hits only. Use flat-screen sample
+weights without a pixel sinc or PSF. Normalize all orders by the same whole-scene
+zero-spacing flux. Empty orders contribute zero. Repeat direct-only fits at
+equal total flux as a secondary control.
+"""
+
+[profile]
+objective = "Minimize sum |V_truth − g_p conj(g_q) V_candidate|²/σ² plus sum (log|g|/0.1)² jointly over source and station parameters, using noiseless unity-gain truths."
+fits = ["neutral", "source only", "source and free phases", "source and penalized gains"]
+angle_starts = 12
+scale_starts = 3
+best_distinct_starts = 4
+extra_starts = ["identity", "previous cap", "offsets ±10 µas per axis", "residual phase estimates", "reverse sweep"]
+optimizer_distance_atol = 0.01
+checks = "Require successful solves, two agreeing starts and no decrease beyond tolerance for nested rows or improved sensitivity. Record active bounds and separate data and prior norms."
+separation_distance = 5.0
+decision = """
+Report the first stable sampled cap and largest passing σ for each pair.
+This is a distance criterion, not a significance. Distinguish ground separation,
+no crossing and numerical failure. Report D/D_ISCO and G_A(B)=D_A²(B)−D_A²(8).
+Measure higher-order and first-order gains by G_all−G_direct and G_all−G_without1.
+At the full optimum report residual cross terms and the gain penalty separately.
+Require loss of the crossing without n=1 and persistence in the equal-count
+control before claiming that resolving order one was necessary.
+"""
+
+[numerics]
+rays_per_pixel = 1
+regular_widths = [1600, 2240, 3136]
+shifted_width = 3136
+tight_width = 3136
+tolerance = 1e-9
+tight_tolerance = 1e-11
+bridge = "Compare the 1600² high-spin ISCO export with archived regular 64² × 25². Require identical hit and outcome flags."
+screen_atol = 1e-15
+redshift_atol = 1e-10
+radius_atol_m = 1e-6
+quality = "Reject missing or invalid hit quantities, unfinished rays, invalid orders and map misalignment. Check clipping and order additivity."
+max_sampling_distance = 0.25
+max_refit_distance_change = 0.25
+moment_parent_width = 64
+moment_order = 20
+max_truncation_jy = 1e-12
+max_algebra_jy = 2e-13
+max_direct_fourier_distance = 1e-7
+max_search_interpolation_distance = 0.05
+direct_rows_per_band = 32
+validation = """
+Test both spatial increments, finest shift and tolerance separately per source,
+component and observing design at nominal and frozen fitted parameters. Refit
+and require stable decisions and contrast signs. Regroup exact subrays for
+moments. Check against direct sums at band and transform extremes and one full
+pilot vector. Recheck minima with bounded moments. Stop expansion if the fixed
+8 M ground or primary 25 Gλ full, direct or without-one numerical checks fail.
+"""
+
+[posterior]
+spin = [0.0, 0.98]
+inclination_deg = [5.0, 80.0]
+prior = "Independent uniform spin, cos i and t. Compare fixed t=0 on identical data. Reweight to conditional log-uniform radius and Beta(2,5) in t with effective sample size checks."
+forward_nodes_per_axis = [3, 5, 9]
+forward_model = "Trilinear interpolation of normalized complex Fourier fields in (a, cos i, t). Validate boundaries, ISCO face, fresh injections and posterior draws before relying on the emulator."
+reference = "Marginalize the complex Gaussian likelihood over source and station nuisances by replicated tempered sequential Monte Carlo. Never use a profiled distance as a posterior."
+particles = [2048, 4096, 8192]
+replicates = 4
+target_relative_ess = 0.8
+resample_relative_ess = 0.5
+triangle_quadrature_nodes = [32, 64, 128]
+max_cdf_change = 0.02
+max_mean_change_sd = 0.05
+max_relative_width_change = 0.05
+max_log_evidence_change = 0.1
+gate = "Require both successive forward and integration refinements, independent replicate agreement and fresh-render distances below 0.25. Defer training on failure."
+
+[npe]
+encoder = "Equinox row MLP on asinh real and imaginary V/σ, log σ, uv, length, time, station and scan IDs, masks, cap and noise. Pool by station and bin, then masked attention across scans."
+comparison = "Compare raw and closure-augmented encoders by validation NLL. Use masked cycle phases and independent log closure amplitudes from the same rows. Never double-count them in the likelihood."
+row_widths = [64, 64]
+embedding_dim = 64
+flow = "FlowJAX conditional masked autoregressive rational quadratic splines on logits of unit coordinates. Include the physical-radius Jacobian. Use three dimensions for free edge and two for ISCO."
+flow_layers = 6
+spline_knots = 8
+spline_interval = 5.0
+flow_nn_width = 50
+optimizer = "AdamW"
+learning_rate = 3e-4
+batch_size = 32
+max_updates_per_run = 10000
+max_total_updates = 80000
+selection = "One seed per encoder and model family, then two additional seeds per validation winner. Split geometries before online nuisance and noise augmentation."
+training_geometries = 2048
+validation_geometries = 512
+development_geometries = 1000
+
+[evaluation]
+seed = 2026123109
+pairing = "Separate geometry, calibration, noise, initialization and resampling streams. Share draws across overlapping rows and model comparisons. Leave the reserved test split untouched."
+posterior_draws = 1999
+sbc_bins = 20
+injection_spins = [0.65, 0.85, 0.93]
+injection_inclinations_deg = [18, 52, 72]
+injection_fractions = [0.0, 0.375, 1.0]
+noise_draws_per_truth = 200
+bootstrap_repeats = 4000
+reference_fits = "Both models at a=0.85, i=18°, all three fractions, draw 0 at 8 and 25 Gλ with 3 mJy on AA–S."
+max_npe_spin_cdf_difference = 0.05
+max_npe_spin_mean_difference_sd = 0.1
+primary = """
+Compare 25 Gλ at 3 mJy with ground data for each truncated family. Require the
+95% signed bias interval inside ±0.05, coverage compatible with 90% and a
+negative upper paired 95% limit on the spin RMSE change against both ground
+free-edge and same-array fixed-ISCO fits. Report widths, narrow misses below
+0.14145 SD, marginal SBC, joint TARP and predictive residuals. Keep endpoint
+bias and one-sided limits separate from interior equal-tail coverage.
+"""
+
+[budget]
+policy = "Sequential renders only. Pilot and feasibility counts are included in phase totals. Stop at caps and preserve unresolved cases."
+reproduction = { renders = 0, minutes = 30, gb = 1 }
+ordered_pilot = { renders = 11, hours = 2, gb = 16 }
+phase1_total = { renders = 35, hours = 8, gb = 48 }
+phase2_feasibility = { renders = 40, hours = 3, working_gb = 8 }
+phase2_forward_total = { renders = 1049, hours = 60, working_gb = 40 }
+phase2_inference_training = { renders = 0, hours = 48, gb = 10 }
+allocation = "Phase 1 uses seven five-grid ladders including one bridge and two pilot ladders. Phase 2 uses 729 finest nodes and 64 validation ladders for 8 corners, 27 truths, 2 interior points, 3 faces and 24 posterior checks. Stream compact Fourier products."
+
+[planned_tests]
+space_vlbi = "Metadata-only selection, nested counts, triangle closure, shared noise and variance"
+ordered_visibility = "Map alignment, supersampling rejection, mixed orders, empty masks, common flux and no sinc"
+ring_fourier = "Regrouping, long-baseline bounds, direct sums, symmetries and interpolation failures"
+visibility_profile = "Gain gauges, analytic toy fits, nested minima, interference and refitting"
+ring_protocol = "Radius matches, cache identity, budget limits, interrupted exports and failed gates"
+visibility_npe = "Masking, permutations, closure invariance, Jacobians, splits and checkpoint round trip"
+visibility_reference = "Toy integral, refinement, closure dependence, calibration and endpoints"
