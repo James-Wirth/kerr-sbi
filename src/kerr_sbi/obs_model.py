@@ -76,5 +76,54 @@ def network_transform(x_obs: jax.Array, s: float) -> jax.Array:
     return jnp.arcsinh(x_obs / s)
 
 
+def input_channels(input_transform: str = "asinh", coord_conv: bool = False) -> int:
+    if input_transform in ("asinh", "linear"):
+        base = 1
+    elif input_transform == "dual":
+        base = 2
+    else:
+        raise ValueError(f"unsupported input transform: {input_transform}")
+    return base + (3 if coord_conv else 0)
+
+
+def coordinate_channels(height: int, width: int) -> jax.Array:
+    y = jnp.linspace(-1.0, 1.0, height, dtype=jnp.float32)
+    x = jnp.linspace(-1.0, 1.0, width, dtype=jnp.float32)
+    yy, xx = jnp.meshgrid(y, x, indexing="ij")
+    rr = jnp.sqrt(xx**2 + yy**2)
+    return jnp.stack([xx, yy, rr], axis=0)
+
+
+def transform_observation(
+    x_obs: jax.Array,
+    s: float,
+    sigma_n: float = 0.0,
+    input_transform: str = "asinh",
+    coord_conv: bool = False,
+) -> jax.Array:
+    x_obs = jnp.asarray(x_obs, dtype=jnp.float32)
+    if x_obs.ndim < 2:
+        raise ValueError("observation must have at least two spatial dimensions")
+    linear_scale = sigma_n if math.isfinite(sigma_n) and sigma_n > 0 else s
+    if input_transform == "asinh":
+        channels = network_transform(x_obs, s)[..., None, :, :]
+    elif input_transform == "linear":
+        if not math.isfinite(linear_scale) or linear_scale <= 0:
+            raise ValueError("linear scale must be finite and positive")
+        channels = (x_obs / linear_scale)[..., None, :, :]
+    elif input_transform == "dual":
+        if not math.isfinite(linear_scale) or linear_scale <= 0:
+            raise ValueError("linear scale must be finite and positive")
+        channels = jnp.stack([x_obs / linear_scale, network_transform(x_obs, s)], axis=-3)
+    else:
+        raise ValueError(f"unsupported input transform: {input_transform}")
+    if coord_conv:
+        grid = coordinate_channels(x_obs.shape[-2], x_obs.shape[-1])
+        batch_shape = x_obs.shape[:-2]
+        grid = jnp.broadcast_to(grid, (*batch_shape, 3, x_obs.shape[-2], x_obs.shape[-1]))
+        channels = jnp.concatenate([channels, grid], axis=-3)
+    return channels
+
+
 def observe(x: jax.Array, key: jax.Array, sigma_n: float, s: float) -> jax.Array:
     return network_transform(add_noise(x, key, sigma_n), s)

@@ -7,7 +7,7 @@ import numpy as np
 
 from kerr_sbi.config import Config, project_path
 from kerr_sbi.dataset import dataset_identity, load_preprocessed, read_parameters
-from kerr_sbi.obs_model import observe
+from kerr_sbi.obs_model import add_noise, transform_observation
 from kerr_sbi.persistence import file_sha256
 from kerr_sbi.prior import sample_prior
 
@@ -153,15 +153,46 @@ def batch_order(n: int, batch_size: int, key: jax.Array) -> tuple[jax.Array, jax
     return order.reshape(-1, batch_size), (jnp.arange(padded) < n).reshape(-1, batch_size)
 
 
+def observation_input_options(cfg: Config) -> tuple[str, bool]:
+    settings = cfg.get("training", {})
+    return str(settings.get("input_transform", "asinh")), bool(settings.get("coord_conv", False))
+
+
 def training_observations(
-    x: jax.Array, key: jax.Array, stats: Normalization, sigma_n: float
+    x: jax.Array,
+    key: jax.Array,
+    stats: Normalization,
+    sigma_n: float,
+    *,
+    input_transform: str = "asinh",
+    coord_conv: bool = False,
 ) -> jax.Array:
-    return observe(x, key, sigma_n, stats.asinh_scale)[:, None, :, :]
+    noisy = add_noise(x, key, sigma_n)
+    return transform_observation(
+        noisy,
+        stats.asinh_scale,
+        sigma_n,
+        input_transform=input_transform,
+        coord_conv=coord_conv,
+    )
 
 
 def validation_observations(
-    x: jax.Array, idx: jax.Array, seed: int, stats: Normalization, sigma_n: float
+    x: jax.Array,
+    idx: jax.Array,
+    seed: int,
+    stats: Normalization,
+    sigma_n: float,
+    *,
+    input_transform: str = "asinh",
+    coord_conv: bool = False,
 ) -> jax.Array:
     keys = jax.vmap(lambda index: jax.random.fold_in(jax.random.PRNGKey(seed), index))(idx)
-    z = jax.vmap(lambda image, key: observe(image, key, sigma_n, stats.asinh_scale))(x, keys)
-    return z[:, None, :, :]
+    noisy = jax.vmap(lambda image, key: add_noise(image, key, sigma_n))(x, keys)
+    return transform_observation(
+        noisy,
+        stats.asinh_scale,
+        sigma_n,
+        input_transform=input_transform,
+        coord_conv=coord_conv,
+    )

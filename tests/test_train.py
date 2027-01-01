@@ -155,12 +155,12 @@ def test_resume_across_shuffle_boundary_preserves_losses_and_stopping(
     losses = []
     make_update = train.make_update
 
-    def recording_update(*args):
-        update = make_update(*args)
+    def recording_update(*args, **kwargs):
+        update = make_update(*args, **kwargs)
 
         def record(*batch):
             result = update(*batch)
-            losses.append((float(result[3]), float(result[4])))
+            losses.append((float(result[4]), float(result[5])))
             return result
 
         return record
@@ -190,3 +190,32 @@ def test_resume_across_shuffle_boundary_preserves_losses_and_stopping(
     assert_same_arrays(*states)
     assert histories[0] == histories[1]
     assert [record["step"] for record in histories[0]] == [0, 5, 10]
+
+
+def test_v2_training_ema_and_periodic_eval(small_model_cfg: Config, tmp_path: Path) -> None:
+    cfg = deepcopy(small_model_cfg)
+    cfg["project_root"] = tmp_path
+    cfg["dummy_dataset"].update(train_count=12, test_count=4)
+    cfg["dummy_training"].update(batch_size=2, warmup_steps=1, max_steps=10, posterior_samples=3)
+    cfg["training"].update(
+        input_transform="linear",
+        coord_conv=True,
+        stem_kernel=5,
+        group_norm=True,
+        fast_conv=True,
+        ema_decay=0.95,
+        train_eval_every=2,
+        patience=10,
+    )
+    build_dummy_dataset(cfg)
+    paused = run_training(cfg, "v2_resumed", dummy=True, stop_after=4)
+    assert paused["step"] == 4 and paused["stop_reason"] == "paused"
+    resumed = run_training(cfg, "v2_resumed", dummy=True, resume=True)
+    clean = run_training(cfg, "v2_clean", dummy=True)
+    assert resumed["step"] == clean["step"] == 10
+    assert resumed["best_validation_nll"] == clean["best_validation_nll"]
+    posterior = load_posterior(tmp_path / "runs/dummy/v2_clean")
+    report = posterior_check(cfg, "v2_clean")
+    assert report["samples_shape"] == [3, 4, 2]
+    z = jnp.zeros((1, 4, 64, 64))
+    assert np.isfinite(posterior.model.log_prob(z, jnp.zeros((1, 2)))).all()

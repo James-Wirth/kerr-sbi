@@ -15,13 +15,14 @@ import numpy as np
 from kerr_sbi.checkpoint import read_checkpoint
 from kerr_sbi.data import (
     load_split,
+    observation_input_options,
     prior_log_prob,
     theta_to_u,
     u_to_theta,
     validation_observations,
 )
 from kerr_sbi.inference import load_posterior
-from kerr_sbi.obs_model import add_noise, network_transform
+from kerr_sbi.obs_model import add_noise, transform_observation
 from kerr_sbi.persistence import file_sha256, write_json
 from kerr_sbi.reference import compare_samples, mass_summary
 
@@ -221,12 +222,15 @@ def evaluate_run(
     if len(dev.idx) != development["count"]:
         raise ValueError("Wrong development set")
     stats, sigma_n = posterior.normalization, identity["effective_sigma_n"]
+    input_transform, coord_conv = observation_input_options(identity["config"])
     z = validation_observations(
         jnp.asarray(dev.x),
         jnp.asarray(dev.idx),
         development["observation_noise_seed"],
         stats,
         sigma_n,
+        input_transform=input_transform,
+        coord_conv=coord_conv,
     )
     truth_u = theta_to_u(jnp.asarray(dev.theta), stats)
     reference_dir = root / reference["path"]
@@ -240,7 +244,13 @@ def evaluate_run(
         raise ValueError("Invalid reference masses")
     if not np.array_equal(observations, reference_observations(dev, cases, sigma_n)):
         raise ValueError("Reference observations differ from their recorded data/noise identities")
-    reference_z = network_transform(jnp.asarray(observations), stats.asinh_scale)[:, None]
+    reference_z = transform_observation(
+        jnp.asarray(observations),
+        stats.asinh_scale,
+        sigma_n,
+        input_transform=input_transform,
+        coord_conv=coord_conv,
+    )
     batch = development["batch_size"]
     log_prob = eqx.filter_jit(lambda model, images, values: model.log_prob(images, values))
     dev_sample = eqx.filter_jit(

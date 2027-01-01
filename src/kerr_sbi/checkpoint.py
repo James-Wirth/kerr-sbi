@@ -13,6 +13,7 @@ from kerr_sbi.persistence import file_sha256, write_json
 
 class TrainState(eqx.Module):
     model: Posterior
+    ema_model: Posterior
     best_model: Posterior
     opt_state: optax.OptState
     noise_key: jax.Array

@@ -18,6 +18,7 @@ import matplotlib.pyplot as plt
 from kerr_sbi.config import Config, project_path
 from kerr_sbi.data import (
     load_split,
+    observation_input_options,
     prior_log_prob,
     theta_to_u,
     u_to_theta,
@@ -163,12 +164,15 @@ def development_check(cfg: Config, run_name: str) -> dict[str, Any]:
                 )
             return report
         stats = posterior.normalization
+        input_transform, coord_conv = observation_input_options(identity["config"])
         z = validation_observations(
             jnp.asarray(dev.x),
             jnp.asarray(dev.idx),
             settings["noise_seed"],
             stats,
             identity["effective_sigma_n"],
+            input_transform=input_transform,
+            coord_conv=coord_conv,
         )
         truth_u = theta_to_u(jnp.asarray(dev.theta), stats)
         permutation = np.random.default_rng(settings["shuffle_seed"]).permutation(len(z))

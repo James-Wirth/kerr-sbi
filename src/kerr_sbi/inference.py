@@ -13,6 +13,7 @@ from kerr_sbi.config import Config, project_path
 from kerr_sbi.data import (
     Normalization,
     load_split,
+    observation_input_options,
     theta_to_u,
     u_to_theta,
     validation_observations,
@@ -56,12 +57,15 @@ def posterior_check(cfg: Config, run_name: str) -> dict[str, Any]:
     if test.metadata["seed"] == identity["dataset"]["seed"]:
         raise ValueError("test and training seeds overlap")
     settings = cfg["dummy_training"]
+    input_transform, coord_conv = observation_input_options(identity["config"])
     z = validation_observations(
         jnp.asarray(test.x),
         jnp.asarray(test.idx),
         settings["posterior_seed"],
         stats,
         identity["effective_sigma_n"],
+        input_transform=input_transform,
+        coord_conv=coord_conv,
     )
     sample = eqx.filter_jit(
         lambda model: model.sample(

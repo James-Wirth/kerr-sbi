@@ -11,9 +11,15 @@ matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
 
-from kerr_sbi.data import load_split, prior_log_prob, theta_to_u, u_to_theta
+from kerr_sbi.data import (
+    load_split,
+    observation_input_options,
+    prior_log_prob,
+    theta_to_u,
+    u_to_theta,
+)
 from kerr_sbi.inference import load_posterior
-from kerr_sbi.obs_model import add_noise, network_transform
+from kerr_sbi.obs_model import add_noise, transform_observation
 from kerr_sbi.persistence import file_sha256, write_json
 from kerr_sbi.reference import (
     compare_mass,
@@ -105,7 +111,14 @@ def analyze(
     ratio = quadrature // coarse_size
     rebinned = reference.reshape(-1, coarse_size, ratio, coarse_size, ratio).sum(axis=(2, 4))
     quadrature_comparison = compare_mass(a0, c0, coarse, rebinned)
-    z = network_transform(jnp.asarray(observations), posterior.normalization.asinh_scale)[:, None]
+    input_transform, coord_conv = observation_input_options(posterior.identity["config"])
+    z = transform_observation(
+        jnp.asarray(observations),
+        posterior.normalization.asinh_scale,
+        sigma,
+        input_transform=input_transform,
+        coord_conv=coord_conv,
+    )
     sample = eqx.filter_jit(
         lambda model, z, key: model.sample(z, key, options["posterior_samples"])
     )
@@ -115,7 +128,7 @@ def analyze(
     theta_points = np.column_stack([points[:, 0], np.rad2deg(np.arccos(points[:, 1]))])
     u = theta_to_u(jnp.asarray(theta_points), posterior.normalization)
     log_prior = np.asarray(prior_log_prob(u, posterior.normalization))
-    embedding = jax.vmap(posterior.model.embedding)(z)
+    embedding = posterior.model.encode(z)
     log_prob = eqx.filter_jit(
         lambda flow, values, condition: flow.log_prob(values, condition=condition)
     )

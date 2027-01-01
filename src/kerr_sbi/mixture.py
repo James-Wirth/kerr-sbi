@@ -14,6 +14,7 @@ import numpy as np
 from kerr_sbi.checkpoint import read_checkpoint
 from kerr_sbi.data import (
     load_split,
+    observation_input_options,
     prior_log_prob,
     theta_to_u,
     u_to_theta,
@@ -27,7 +28,7 @@ from kerr_sbi.evaluation import (
     reference_observations,
 )
 from kerr_sbi.inference import LoadedPosterior, load_posterior
-from kerr_sbi.obs_model import network_transform
+from kerr_sbi.obs_model import transform_observation
 from kerr_sbi.persistence import file_sha256, write_json
 from kerr_sbi.reference import compare_samples, mass_summary
 
@@ -66,6 +67,10 @@ def verify_compatible_components(posteriors: Sequence[LoadedPosterior]) -> None:
             raise ValueError("mixture components must share prior bounds")
         if item.identity["dataset"]["seed"] != base.identity["dataset"]["seed"]:
             raise ValueError("mixture components must share training dataset seed")
+        if observation_input_options(item.identity["config"]) != observation_input_options(
+            base.identity["config"]
+        ):
+            raise ValueError("mixture components must share observation input options")
 
 
 def evaluate_mixture(
@@ -112,12 +117,15 @@ def evaluate_mixture(
         raise ValueError("development and training prior seeds overlap")
     if len(dev.idx) != development["count"]:
         raise ValueError("wrong development set size")
+    input_transform, coord_conv = observation_input_options(base_identity["config"])
     z = validation_observations(
         jnp.asarray(dev.x),
         jnp.asarray(dev.idx),
         development["observation_noise_seed"],
         stats,
         sigma_n,
+        input_transform=input_transform,
+        coord_conv=coord_conv,
     )
     truth_u = theta_to_u(jnp.asarray(dev.theta), stats)
     reference_dir = root / reference["path"]
@@ -131,7 +139,13 @@ def evaluate_mixture(
         raise ValueError("invalid reference masses")
     if not np.array_equal(observations, reference_observations(dev, cases, sigma_n)):
         raise ValueError("reference observations mismatch")
-    reference_z = network_transform(jnp.asarray(observations), stats.asinh_scale)[:, None]
+    reference_z = transform_observation(
+        jnp.asarray(observations),
+        stats.asinh_scale,
+        sigma_n,
+        input_transform=input_transform,
+        coord_conv=coord_conv,
+    )
     reference_summary = mass_summary(a, c, mass)
 
     batch = development["batch_size"]

@@ -24,6 +24,7 @@ from kerr_sbi.data import (
     batch_order,
     fit_normalization,
     load_split,
+    observation_input_options,
     prior_log_prob,
     theta_to_u,
     training_observations,
@@ -72,9 +73,10 @@ class EvaluationData:
     prior_validation_nll: float
 
 
-UpdateResult = tuple[Posterior, optax.OptState, jax.Array, jax.Array, jax.Array]
+UpdateResult = tuple[Posterior, Posterior, optax.OptState, jax.Array, jax.Array, jax.Array]
 Update = Callable[
-    [Posterior, optax.OptState, jax.Array, jax.Array, jax.Array, jax.Array], UpdateResult
+    [Posterior, Posterior, optax.OptState, jax.Array, jax.Array, jax.Array, jax.Array],
+    UpdateResult,
 ]
 
 
@@ -119,6 +121,7 @@ def initialize_state(cfg: Config, optimizer: optax.GradientTransformation) -> Tr
     model = Posterior(cfg, model_key)
     return TrainState(
         model=model,
+        ema_model=model,
         best_model=model,
         opt_state=optimizer.init(eqx.filter(model, eqx.is_inexact_array)),
         noise_key=noise_key,
@@ -130,11 +133,21 @@ def initialize_state(cfg: Config, optimizer: optax.GradientTransformation) -> Tr
 
 
 def make_update(
-    optimizer: optax.GradientTransformation, stats: Normalization, sigma_n: float
+    optimizer: optax.GradientTransformation,
+    stats: Normalization,
+    sigma_n: float,
+    *,
+    input_transform: str = "asinh",
+    coord_conv: bool = False,
+    ema_decay: float = 0.0,
 ) -> Update:
+    if not 0.0 <= ema_decay < 1.0:
+        raise ValueError("ema_decay must be in [0, 1)")
+
     @eqx.filter_jit
     def update(
         model: Posterior,
+        ema_model: Posterior,
         opt_state: optax.OptState,
         key: jax.Array,
         x: jax.Array,
@@ -142,13 +155,34 @@ def make_update(
         mask: jax.Array,
     ) -> UpdateResult:
         next_key, observation_key = jax.random.split(key)
-        z = training_observations(x, observation_key, stats, sigma_n)
+        z = training_observations(
+            x,
+            observation_key,
+            stats,
+            sigma_n,
+            input_transform=input_transform,
+            coord_conv=coord_conv,
+        )
         loss, gradients = eqx.filter_value_and_grad(masked_nll)(model, z, u, mask)
         updates, opt_state = optimizer.update(
             gradients, opt_state, eqx.filter(model, eqx.is_inexact_array)
         )
+        next_model = eqx.apply_updates(model, updates)
+        if ema_decay > 0.0:
+            next_ema = jax.tree_util.tree_map(
+                lambda ema, param: (
+                    ema_decay * ema + (1.0 - ema_decay) * param
+                    if eqx.is_inexact_array(param)
+                    else param
+                ),
+                ema_model,
+                next_model,
+            )
+        else:
+            next_ema = next_model
         return (
-            eqx.apply_updates(model, updates),
+            next_model,
+            next_ema,
             opt_state,
             next_key,
             loss,
@@ -283,11 +317,18 @@ def create_or_restore_run(run: PreparedRun, *, resume: bool, stop_after: int | N
 def prepare_evaluation(run: PreparedRun) -> EvaluationData:
     data, rows, validation = run.data, run.rows, run.validation
     stats, sigma_n, settings = run.stats, run.sigma_n, run.cfg["training"]
+    input_transform, coord_conv = observation_input_options(run.cfg)
     x = jnp.asarray(data.x[rows])
     u = theta_to_u(jnp.asarray(data.theta[rows]), stats)
     validation_u = theta_to_u(jnp.asarray(data.theta[validation]), stats)
     train_z = validation_observations(
-        x, jnp.asarray(data.idx[rows]), settings["validation_noise_seed"], stats, sigma_n
+        x,
+        jnp.asarray(data.idx[rows]),
+        settings["validation_noise_seed"],
+        stats,
+        sigma_n,
+        input_transform=input_transform,
+        coord_conv=coord_conv,
     )
     validation_z = validation_observations(
         jnp.asarray(data.x[validation]),
@@ -295,6 +336,8 @@ def prepare_evaluation(run: PreparedRun) -> EvaluationData:
         settings["validation_noise_seed"],
         stats,
         sigma_n,
+        input_transform=input_transform,
+        coord_conv=coord_conv,
     )
     prior_train_nll = float(-prior_log_prob(u, stats).mean())
     prior_validation_nll = float(-prior_log_prob(validation_u, stats).mean())
@@ -304,16 +347,26 @@ def prepare_evaluation(run: PreparedRun) -> EvaluationData:
 
 
 def measure(
-    current: TrainState, data: EvaluationData, batch_size: int
+    current: TrainState,
+    data: EvaluationData,
+    batch_size: int,
+    *,
+    use_ema: bool = False,
+    cached_train_nll: float | None = None,
 ) -> tuple[TrainState, EvaluationRecord]:
-    train_loss = evaluate(current.model, data.train_z, data.u, batch_size)
-    validation_loss = evaluate(current.model, data.validation_z, data.validation_u, batch_size)
+    candidate = current.ema_model if use_ema else current.model
+    train_loss = (
+        cached_train_nll
+        if cached_train_nll is not None
+        else evaluate(candidate, data.train_z, data.u, batch_size)
+    )
+    validation_loss = evaluate(candidate, data.validation_z, data.validation_u, batch_size)
     if not np.isfinite([train_loss, validation_loss]).all():
         raise FloatingPointError("nonfinite evaluation loss")
     improved = validation_loss < float(current.best_validation)
     current = replace(
         current,
-        best_model=current.model if improved else current.best_model,
+        best_model=candidate if improved else current.best_model,
         best_validation=jnp.asarray(validation_loss) if improved else current.best_validation,
         stale_epochs=jnp.array(0) if improved else current.stale_epochs + 1,
     )
@@ -366,12 +419,25 @@ def run_training(
             and history[-1]["step"] < int(state.step)
             and (int(state.step) % batches_per_epoch == 0 or int(state.step) == total_steps)
         )
+        input_transform, coord_conv = observation_input_options(cfg)
+        ema_decay = float(settings.get("ema_decay", 0.0))
+        use_ema = ema_decay > 0.0
+        train_eval_every = int(settings.get("train_eval_every", 1))
+        if train_eval_every < 1:
+            raise ValueError("train_eval_every must be a positive integer")
         if not history or pending_evaluation:
             events.emit("phase", status="evaluating")
-            state, record = measure(state, evaluation, batch_size)
+            state, record = measure(state, evaluation, batch_size, use_ema=use_ema)
             history.append(record)
             events.emit("evaluation", **record)
-        update = make_update(run.optimizer, run.stats, run.sigma_n)
+        update = make_update(
+            run.optimizer,
+            run.stats,
+            run.sigma_n,
+            input_transform=input_transform,
+            coord_conv=coord_conv,
+            ema_decay=ema_decay,
+        )
         durations, gradient_norms, batch_losses = [], [], []
         stop_reason = "complete"
         epoch_order = epoch_masks = None
@@ -396,8 +462,9 @@ def run_training(
                     active_epoch = epoch
                 indices, mask = epoch_order[batch], epoch_masks[batch]
                 before = time.perf_counter()
-                model, opt_state, key, loss, gradient_norm = update(
+                model, ema_model, opt_state, key, loss, gradient_norm = update(
                     state.model,
+                    state.ema_model,
                     state.opt_state,
                     state.noise_key,
                     evaluation.x[indices],
@@ -409,7 +476,12 @@ def run_training(
                 if not np.isfinite([loss, gradient_norm]).all():
                     raise FloatingPointError("nonfinite training loss or gradient")
                 state = replace(
-                    state, model=model, opt_state=opt_state, noise_key=key, step=state.step + 1
+                    state,
+                    model=model,
+                    ema_model=ema_model,
+                    opt_state=opt_state,
+                    noise_key=key,
+                    step=state.step + 1,
                 )
                 batch_losses.append(loss)
                 gradient_norms.append(gradient_norm)
@@ -430,7 +502,20 @@ def run_training(
                     or check_target
                 ):
                     events.emit("phase", status="evaluating")
-                    state, record = measure(state, evaluation, batch_size)
+                    completed_epoch = int(state.step) // batches_per_epoch
+                    evaluate_train = (
+                        int(state.step) == total_steps
+                        or check_target
+                        or completed_epoch % train_eval_every == 0
+                    )
+                    cached_train = None if evaluate_train else history[-1]["train_nll"]
+                    state, record = measure(
+                        state,
+                        evaluation,
+                        batch_size,
+                        use_ema=use_ema,
+                        cached_train_nll=cached_train,
+                    )
                     history.append(record)
                     events.emit("evaluation", **record)
                     if (
