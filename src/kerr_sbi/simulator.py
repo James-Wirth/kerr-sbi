@@ -74,9 +74,21 @@ def render(a: float, incl_deg: float, out_stem: str | Path, cfg: Config) -> Path
         pfm_path = temporary / "image.pfm"
         scene_path = temporary / "scene.toml"
         scene_path.write_text(build_scene(a, incl_deg, pfm_path, cfg))
+        command = [binary, "render"]
+        solver = cfg["simulator"].get("solver")
+        if solver is not None:
+            if solver not in ("rk45", "analytic"):
+                raise ValueError(f"unsupported nullgeo solver: {solver}")
+            command.extend(["--solver", solver])
+        max_order = cfg["simulator"].get("max_order")
+        if max_order is not None:
+            if not isinstance(max_order, int) or isinstance(max_order, bool) or max_order < 0:
+                raise ValueError("simulator max_order must be a nonnegative integer")
+            command.extend(["--max-order", str(max_order)])
+        command.append(str(scene_path))
         try:
             completed = subprocess.run(
-                [binary, "render", str(scene_path)],
+                command,
                 cwd=temporary,
                 capture_output=True,
                 text=True,

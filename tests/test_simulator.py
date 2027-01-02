@@ -89,6 +89,29 @@ def test_failed_render_preserves_existing_output_and_cleans_temporary_files(
     assert sorted(tmp_path.iterdir()) == [destination]
 
 
+def test_render_passes_optional_solver_and_max_order(
+    tmp_path: Path, cfg: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg["simulator"]["solver"] = "analytic"
+    cfg["simulator"]["max_order"] = 4
+    seen: list[list[str]] = []
+    monkeypatch.setattr("kerr_sbi.simulator.shutil.which", lambda _: "/fake/nullgeo")
+
+    def ok_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen.append(command)
+        scene = tomllib.loads(Path(command[-1]).read_text())
+        Path(scene["output"][0]["path"]).write_bytes(b"PF\n")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr("kerr_sbi.simulator.subprocess.run", ok_run)
+    render(0.5, 45.0, tmp_path / "out", cfg)
+    assert seen[0][:6] == ["/fake/nullgeo", "render", "--solver", "analytic", "--max-order", "4"]
+
+    cfg["simulator"]["solver"] = "invalid"
+    with pytest.raises(ValueError, match="unsupported nullgeo solver"):
+        render(0.5, 45.0, tmp_path / "bad", cfg)
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("model", ["stylized", "blackbody"])
 def test_real_render_orientation_determinism_and_preprocessing(

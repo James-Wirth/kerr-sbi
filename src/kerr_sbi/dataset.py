@@ -31,11 +31,16 @@ def dataset_identity(cfg: Config, provenance: dict[str, Any]) -> dict[str, Any]:
     noise = cfg["observation"]["sigma_n"]
     if not isinstance(noise, (int, float)) or not np.isfinite(noise) or noise <= 0:
         raise ValueError("select a positive observation sigma_n at the M2 gate first")
+    nullgeo_id = {key: provenance[key] for key in ("version", "source_commit", "binary_sha256")}
+    if cfg["simulator"].get("solver") is not None:
+        nullgeo_id["solver"] = cfg["simulator"]["solver"]
+    if cfg["simulator"].get("max_order") is not None:
+        nullgeo_id["max_order"] = cfg["simulator"]["max_order"]
     return {
         "schema_version": 1,
         "sampler": "numpy.PCG64; interleaved float64 uniform pairs (spin, cosine)",
         "numpy_version": np.__version__,
-        "nullgeo": {key: provenance[key] for key in ("version", "source_commit", "binary_sha256")},
+        "nullgeo": nullgeo_id,
         "template_sha256": template_sha256(cfg),
         **{key: deepcopy(cfg[key]) for key in ("prior", "scene", "emission", "observation")},
     }
